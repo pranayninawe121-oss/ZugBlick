@@ -1,0 +1,332 @@
+import { Map as MapLibre, setWorkerCount, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource, type StyleSpecification } from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import type { Feature, FeatureCollection } from 'geojson';
+import { bodyOf, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
+import outline from './germany.json';
+
+// Without this the bundled site has no worker file, and the map stays blank.
+setWorkerUrl(workerUrl);
+setWorkerCount(2);
+
+export type Theme = 'light' | 'dark';
+
+// Land and board colours follow the ocean-blue coaches of 1970s German trains.
+const COLORS = {
+  light: { ontime: '#0b7d63', late: '#e08600', verylate: '#cf2348', unknown: '#6c7f85', edge: '#ffffff', text: '#0b2f38', route: '#0d4a57', rail: '#8fa9ac', land: '#e3ebe6', water: '#b9d3d6', green: '#d5e2d8', soft: '#cbd8d4' },
+  dark: { ontime: '#43c79f', late: '#ffb43d', verylate: '#ff6680', unknown: '#8aa3a9', edge: '#06212a', text: '#e8f1ee', route: '#8fd3dc', rail: '#3f6670', land: '#0e323c', water: '#08232c', green: '#113a43', soft: '#1a4651' },
+};
+
+const empty: FeatureCollection = { type: 'FeatureCollection', features: [] };
+
+/** Haze at the horizon, seen when riding along. */
+const skyOf = (theme: Theme): NonNullable<StyleSpecification['sky']> => ({
+  'sky-color': theme === 'dark' ? '#04161d' : '#9cc4cc',
+  'horizon-color': theme === 'dark' ? '#1b4d5a' : '#f3ead2',
+  'fog-color': COLORS[theme].land,
+  'sky-horizon-blend': 0.7,
+  'horizon-fog-blend': 0.6,
+  'fog-ground-blend': 0.7,
+});
+
+/** Plain outline, used when the background map cannot load, so trains still show. */
+function fallbackStyle(theme: Theme): StyleSpecification {
+  const c = COLORS[theme];
+  return {
+    version: 8,
+    sources: {
+      land: {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'MultiPolygon', coordinates: (outline as LngLat[][]).map((ring) => [ring]) },
+        },
+      },
+    },
+    sky: skyOf(theme),
+    layers: [
+      { id: 'bg', type: 'background', paint: { 'background-color': c.water } },
+      { id: 'land', type: 'fill', source: 'land', paint: { 'fill-color': c.land } },
+      { id: 'edge', type: 'line', source: 'land', paint: { 'line-color': c.rail } },
+    ],
+  };
+}
+
+/** Turns the general street map into a railway map: roads step back, tracks come forward. */
+function restyle(style: StyleSpecification, theme: Theme): StyleSpecification {
+  const c = COLORS[theme];
+  const layers: StyleSpecification['layers'] = [];
+  let tiles = '';
+  for (const layer of style.layers) {
+    if (layer.type === 'raster' || /^railway/.test(layer.id)) continue;
+    const kind = 'source-layer' in layer ? layer['source-layer'] : '';
+    if ('source' in layer && kind) tiles = layer.source as string;
+    if (layer.type === 'background') layer.paint = { 'background-color': c.land };
+    else if (layer.type === 'fill') {
+      const color = kind === 'water' ? c.water : kind === 'building' || kind === 'landuse' || kind === 'aeroway' || kind === 'transportation' ? c.soft : c.green;
+      layer.paint = { 'fill-color': color };
+    } else if (layer.type === 'line') {
+      layer.paint = { ...layer.paint, 'line-color': kind === 'waterway' ? c.water : kind === 'boundary' ? c.rail : c.soft };
+      if (kind === 'transportation') layer.minzoom = Math.max(layer.minzoom ?? 0, 10);
+    } else if (layer.type === 'symbol') {
+      if (kind === 'transportation_name') layer.minzoom = Math.max(layer.minzoom ?? 0, 14);
+      layer.paint = { ...layer.paint, 'text-color': c.text, 'text-halo-color': c.land, 'text-halo-width': 1.4 };
+      // The default labels are English. Use the names people see at German stations.
+      if (kind === 'place' && layer.layout) layer.layout['text-field'] = ['coalesce', ['get', 'name:de'], ['get', 'name']];
+    }
+    if (layer.maxzoom !== undefined && layer.maxzoom <= (layer.minzoom ?? 0)) continue;
+    layers.push(layer);
+  }
+  if (tiles) {
+    const labels = layers.findIndex((l) => l.type === 'symbol');
+    layers.splice(labels < 0 ? layers.length : labels, 0, {
+      id: 'tracks',
+      type: 'line',
+      source: tiles,
+      'source-layer': 'transportation',
+      minzoom: 8,
+      filter: ['==', ['get', 'class'], 'rail'],
+      paint: { 'line-color': c.rail, 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.8, 12, 1.6, 16, 3] },
+    });
+  }
+  if (tiles)
+    layers.push({
+      id: 'towers',
+      type: 'fill-extrusion',
+      source: tiles,
+      'source-layer': 'building',
+      minzoom: 13.5,
+      paint: {
+        'fill-extrusion-color': c.soft,
+        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 6],
+        'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+        'fill-extrusion-opacity': 0.8,
+      },
+    });
+  return { ...style, layers, sky: skyOf(theme) };
+}
+
+async function loadStyle(theme: Theme): Promise<StyleSpecification> {
+  try {
+    const name = theme === 'dark' ? 'dark' : 'positron';
+    const response = await fetch(`https://tiles.openfreemap.org/styles/${name}`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    return restyle((await response.json()) as StyleSpecification, theme);
+  } catch {
+    return fallbackStyle(theme);
+  }
+}
+
+/** The front of a train, seen from above. */
+function nose(fill: string, edge: string, glass: string): ImageData {
+  const size = 48;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const c = canvas.getContext('2d')!;
+  const shape = () => {
+    c.beginPath();
+    c.moveTo(14, 34);
+    c.bezierCurveTo(14, 20, 18, 8, 24, 5);
+    c.bezierCurveTo(30, 8, 34, 20, 34, 34);
+    c.closePath();
+  };
+  shape();
+  c.lineJoin = 'round';
+  c.lineWidth = 6;
+  c.strokeStyle = edge;
+  c.stroke();
+  c.fillStyle = fill;
+  c.fill();
+  c.beginPath();
+  c.ellipse(24, 19, 4.5, 5, 0, 0, Math.PI * 2);
+  c.fillStyle = glass;
+  c.fill();
+  return c.getImageData(0, 0, size, size);
+}
+
+/** Drawn length in pixels at a zoom, and real length in km, whichever is longer on screen. */
+const PIXELS = { long: 1, regional: 0.75, suburban: 0.6 };
+const REAL = { long: 0.35, regional: 0.15, suburban: 0.12 };
+function trainLength(kind: Train['kind'], zoom: number): number {
+  const px = Math.min(44, 15 + Math.max(0, zoom - 5) * 5) * PIXELS[kind];
+  const kmPerPixel = (78.27 * Math.cos((51 * Math.PI) / 180)) / 2 ** zoom;
+  return Math.max(px * kmPerPixel, REAL[kind]);
+}
+
+export class TrainMap {
+  readonly gl: MapLibre;
+  private theme: Theme;
+  private ready = false;
+  private route: LngLat[] = [];
+  private stops: Place[] = [];
+
+  static async create(theme: Theme, view: { center: LngLat; zoom: number }): Promise<TrainMap> {
+    return new TrainMap(theme, await loadStyle(theme), view);
+  }
+
+  private constructor(theme: Theme, style: StyleSpecification, view: { center: LngLat; zoom: number }) {
+    this.theme = theme;
+    this.gl = new MapLibre({
+      container: 'map',
+      style,
+      ...view,
+      minZoom: 4,
+      maxZoom: 17,
+      maxPitch: 70,
+      dragRotate: false,
+      pitchWithRotate: false,
+      attributionControl: {
+        compact: false,
+        customAttribution:
+          'Trains: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous</a>',
+      },
+    });
+    this.gl.touchZoomRotate.disableRotation();
+    this.gl.on('style.load', () => this.addLayers());
+  }
+
+  async setTheme(theme: Theme) {
+    const style = await loadStyle(theme);
+    this.theme = theme;
+    this.ready = false;
+    this.gl.setStyle(style, { diff: false });
+  }
+
+  private addLayers() {
+    const gl = this.gl;
+    const c = COLORS[this.theme];
+    for (const key of ['ontime', 'late', 'verylate', 'unknown'] as const)
+      if (!gl.hasImage(key)) gl.addImage(key, nose(c[key], c.edge, c.edge), { pixelRatio: 2 });
+    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'picked', 'ghost']) gl.addSource(id, { type: 'geojson', data: empty });
+
+    gl.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': c.route, 'line-width': 4, 'line-opacity': 0.75 } });
+    gl.addLayer({ id: 'stations', type: 'circle', source: 'stations', minzoom: 7, paint: { 'circle-radius': 4, 'circle-color': c.edge, 'circle-stroke-color': c.text, 'circle-stroke-width': 1.5 } });
+    gl.addLayer({ id: 'stops', type: 'circle', source: 'stops', paint: { 'circle-radius': 5, 'circle-color': c.edge, 'circle-stroke-color': c.route, 'circle-stroke-width': 3 } });
+    gl.addLayer({ id: 'picked', type: 'circle', source: 'picked', paint: { 'circle-radius': 11, 'circle-color': '#ecca7a', 'circle-stroke-color': c.text, 'circle-stroke-width': 2 } });
+    const thick = (z5: number, z10: number, z15: number): ExpressionSpecification => ['interpolate', ['linear'], ['zoom'], 5, z5, 10, z10, 15, z15];
+    gl.addLayer({
+      id: 'glow',
+      type: 'line',
+      source: 'bodies',
+      filter: ['==', ['get', 'picked'], true],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#ecca7a', 'line-width': thick(15, 20, 26) },
+    });
+    gl.addLayer({
+      id: 'case',
+      type: 'line',
+      source: 'bodies',
+      layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'delay'] },
+      paint: { 'line-color': c.edge, 'line-width': thick(6.5, 9.5, 13) },
+    });
+    gl.addLayer({
+      id: 'bodies',
+      type: 'line',
+      source: 'bodies',
+      layout: { 'line-join': 'round', 'line-sort-key': ['get', 'delay'] },
+      // The gaps are the joins between carriages.
+      paint: {
+        'line-color': ['match', ['get', 'status'], 'ontime', c.ontime, 'late', c.late, 'verylate', c.verylate, c.unknown],
+        'line-width': thick(4, 6.5, 9),
+        'line-dasharray': [1.7, 0.25],
+      },
+    });
+    gl.addLayer({
+      id: 'trains',
+      type: 'symbol',
+      source: 'trains',
+      layout: {
+        'icon-image': ['get', 'status'],
+        'icon-rotate': ['get', 'bearing'],
+        'icon-rotation-alignment': 'map',
+        'icon-pitch-alignment': 'map',
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'icon-size': thick(0.46, 0.7, 0.95),
+        // Late trains draw on top.
+        'symbol-sort-key': ['get', 'delay'],
+      },
+    });
+    gl.addLayer({
+      id: 'labels',
+      type: 'symbol',
+      source: 'trains',
+      minzoom: 6.5,
+      layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.5], 'text-anchor': 'top', 'text-optional': true, 'symbol-sort-key': ['-', 0, ['get', 'delay']] },
+      paint: { 'text-color': c.text, 'text-halo-color': c.edge, 'text-halo-width': 1.6 },
+    });
+    gl.addLayer({ id: 'ghost', type: 'circle', source: 'ghost', paint: { 'circle-radius': 9, 'circle-color': '#ecca7a', 'circle-stroke-color': c.text, 'circle-stroke-width': 3 } });
+    this.ready = true;
+    this.setRoute(this.route, this.stops);
+  }
+
+  private set(id: string, data: FeatureCollection) {
+    if (this.ready) (this.gl.getSource(id) as GeoJSONSource | undefined)?.setData(data);
+  }
+
+  setRoute(path: LngLat[], stops: Place[]) {
+    this.route = path;
+    this.stops = stops;
+    this.set('route', path.length > 1 ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: path } }] } : empty);
+    this.set('stops', points(stops));
+  }
+
+  setStations(places: Place[]) {
+    this.set('stations', points(places));
+  }
+
+  /** `alone` marks a train the map has not loaded, so it has no body to draw. */
+  drawTrains(trains: Train[], now: number, pickedId: string | null, alone: LngLat | null) {
+    const zoom = this.gl.getZoom();
+    const bodies: Feature[] = [];
+    const heads: Feature[] = [];
+    for (const t of trains) {
+      const line = bodyOf(t, now, trainLength(t.kind, zoom));
+      const head = line[line.length - 1];
+      const properties = { id: t.id, name: t.name, status: statusOf(t.delay), bearing: positionOf(t, now).bearing, delay: t.delay ?? -100, picked: t.id === pickedId };
+      bodies.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } });
+      heads.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: head } });
+    }
+    this.set('bodies', { type: 'FeatureCollection', features: bodies });
+    this.set('trains', { type: 'FeatureCollection', features: heads });
+    this.set('picked', alone ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: alone } }] } : empty);
+  }
+
+  /** Where the selected train will be at the time chosen on the slider. */
+  setGhost(at: LngLat | null) {
+    this.set('ghost', at ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: at } }] } : empty);
+  }
+
+  /** Nearest train or station under a finger-sized area. */
+  hit(point: { x: number; y: number }): { train?: string; station?: { id: string; name: string } } | null {
+    if (!this.ready) return null;
+    const r = 16;
+    const found = this.gl.queryRenderedFeatures(
+      [[point.x - r, point.y - r], [point.x + r, point.y + r]],
+      { layers: ['trains', 'stops', 'stations'] },
+    );
+    const away = (f: (typeof found)[number]) => {
+      const p = this.gl.project((f.geometry as GeoJSON.Point).coordinates as LngLat);
+      return Math.hypot(p.x - point.x, p.y - point.y);
+    };
+    const nearest = (layers: string[]) =>
+      found.filter((f) => layers.includes(f.layer.id)).sort((a, b) => away(a) - away(b))[0];
+    const train = nearest(['trains']);
+    const stop = nearest(['stops', 'stations']);
+    if (train && (!stop || away(train) <= away(stop) + 6)) return { train: train.properties.id };
+    return stop ? { station: { id: stop.properties.id, name: stop.properties.name } } : null;
+  }
+}
+
+const points = (places: Place[]): FeatureCollection => ({
+  type: 'FeatureCollection',
+  features: places
+    .filter((p) => p.stopId)
+    .map((p) => ({
+      type: 'Feature',
+      properties: { id: p.stopId, name: stationName(p.name) },
+      geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
+    })),
+});

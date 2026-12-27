@@ -1,0 +1,70 @@
+# Zugblick
+
+A live map of passenger trains in Germany: where they are, how late they are, where they stop, and what leaves a station next.
+
+Zugblick is independent and has no connection to Deutsche Bahn. The idea comes from [TrainRadar](https://github.com/CodeSarthak/trainradar) for India. The code here was written from scratch and uses none of TrainRadar's code, artwork or data.
+
+## What you can do
+
+- **Ride along** behind a train in 3D. Tap the map or press Escape to leave.
+- **Drag the train** on the route slider to see where it will be later.
+- **Tap a delay group** to hide or show those trains.
+- **Save** stations and long-distance trains with the star. They stay in your browser.
+- **Pull the panel** up or down on a phone. Add the site to your Home Screen to open it like an app.
+
+## Run it
+
+You need Node.js 22.18 or later. There is no account, API key or database.
+
+```sh
+npm install
+npm run dev
+```
+
+Open the address it prints.
+
+## Put it online
+
+1. Create a **public** GitHub repository with a `main` branch.
+2. In **Settings > Pages**, set the source to **GitHub Actions**.
+3. Push this folder. The site publishes itself on every push to `main`.
+
+The published About page links to your repository for source code and contact.
+
+## Rules for the live data
+
+Trains come from [Transitous](https://transitous.org/api/), which volunteers run. Its policy says:
+
+- The project must be non-commercial and its source code public.
+- The site must link to the [data sources](https://transitous.org/sources/) and give a way to contact you. Keep the map credit and the About page.
+- Ask them first if you expect many users.
+
+They can stop serving any app at any time. The app loads trains once a minute, only while the page is visible, and never requests buses.
+
+## What to know about accuracy
+
+- Positions are estimated from the latest stop times, assuming even speed between stops. They are not GPS.
+- Grey trains have no live data. They are shown where the timetable puts them.
+- Up to 5 minutes counts as on time, as in DB's own punctuality figures.
+- Trains from all operators are included. The train panel names the operator.
+- Germany-wide view shows long-distance trains. Regional trains appear from zoom 7 and S-Bahn from 8.5.
+- Links to a train work only around the day it runs.
+
+## Find your way around
+
+| File | Purpose |
+| --- | --- |
+| `src/model.ts` | Positions, delays, merging duplicates, tidying names |
+| `src/api.ts` | The four Transitous requests |
+| `src/map.ts` | Map colours and how trains are drawn |
+| `src/main.ts` | Panel, search, buttons and refresh |
+| `src/flaps.ts` | The flipping letters |
+| `src/style.css` | Look and layout |
+
+`npm test` checks the logic. `npm run build && npm run test:browser` runs the site in Chrome against a stand-in service. Set `CHROME` if Chrome is not at `/usr/bin/google-chrome`.
+
+To rename the app, change the one line in `src/name.ts`.
+
+## Licences
+
+Code: [MIT](LICENSE). Live data: see [Transitous sources](https://transitous.org/sources/). Map: [OpenFreeMap](https://openfreemap.org/), © OpenStreetMap contributors. Outline: Natural Earth (public domain). Fonts and map library: `public/licences.txt`.
