@@ -58,12 +58,13 @@ They can stop serving any app at any time. The app loads trains once a minute, o
 | `src/api.ts` | The four Transitous requests |
 | `src/map.ts` | Map colours and how trains are drawn |
 | `src/main.ts` | Panel, search, buttons and refresh |
-| `src/flaps.ts` | The flipping letters |
+| `src/train.ts` | The name drawn as a train |
+| `src/flaps.ts` | The flipping departure times |
 | `src/style.css` | Look and layout |
 
 `npm test` checks the logic. `npm run build && npm run test:browser` runs the site in Chrome against a stand-in service. Set `CHROME` if Chrome is not at `/usr/bin/google-chrome`.
 
-To rename the app, change the one line in `src/name.ts`.
+To rename the app, change `src/name.ts`. It also splits the name into carriages for the logo.
 
 ## Licences
 

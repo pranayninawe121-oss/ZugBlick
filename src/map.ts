@@ -10,18 +10,18 @@ setWorkerCount(2);
 
 export type Theme = 'light' | 'dark';
 
-// Land and board colours follow the ocean-blue coaches of 1970s German trains.
+// Paper-pale by day, a night journey after dark. Only the trains and the picked route carry colour.
 const COLORS = {
-  light: { ontime: '#0b7d63', late: '#e08600', verylate: '#cf2348', unknown: '#6c7f85', edge: '#ffffff', text: '#0b2f38', route: '#0d4a57', rail: '#8fa9ac', land: '#e3ebe6', water: '#b9d3d6', green: '#d5e2d8', soft: '#cbd8d4' },
-  dark: { ontime: '#43c79f', late: '#ffb43d', verylate: '#ff6680', unknown: '#8aa3a9', edge: '#06212a', text: '#e8f1ee', route: '#8fd3dc', rail: '#3f6670', land: '#0e323c', water: '#08232c', green: '#113a43', soft: '#1a4651' },
+  light: { ontime: '#0b8a60', late: '#e88a00', verylate: '#d01f45', unknown: '#7d8698', edge: '#ffffff', text: '#10141f', route: '#2536c8', pick: '#2536c8', rail: '#a9b1c2', land: '#f3f4f7', water: '#d2dae8', green: '#e8ecee', soft: '#dfe3ea' },
+  dark: { ontime: '#4fcf9b', late: '#ffab3d', verylate: '#ff6a7e', unknown: '#8792a8', edge: '#0b0f19', text: '#f1f3f8', route: '#ffdf94', pick: '#ffdf94', rail: '#46526d', land: '#192031', water: '#0b0f19', green: '#1c2536', soft: '#26304a' },
 };
 
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] };
 
 /** Haze at the horizon, seen when riding along. */
 const skyOf = (theme: Theme): NonNullable<StyleSpecification['sky']> => ({
-  'sky-color': theme === 'dark' ? '#04161d' : '#9cc4cc',
-  'horizon-color': theme === 'dark' ? '#1b4d5a' : '#f3ead2',
+  'sky-color': theme === 'dark' ? '#070a12' : '#b4c4e0',
+  'horizon-color': theme === 'dark' ? '#2c3857' : '#ffffff',
   'fog-color': COLORS[theme].land,
   'sky-horizon-blend': 0.7,
   'horizon-fog-blend': 0.6,
@@ -204,7 +204,7 @@ export class TrainMap {
     gl.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': c.route, 'line-width': 4, 'line-opacity': 0.75 } });
     gl.addLayer({ id: 'stations', type: 'circle', source: 'stations', minzoom: 7, paint: { 'circle-radius': 4, 'circle-color': c.edge, 'circle-stroke-color': c.text, 'circle-stroke-width': 1.5 } });
     gl.addLayer({ id: 'stops', type: 'circle', source: 'stops', paint: { 'circle-radius': 5, 'circle-color': c.edge, 'circle-stroke-color': c.route, 'circle-stroke-width': 3 } });
-    gl.addLayer({ id: 'picked', type: 'circle', source: 'picked', paint: { 'circle-radius': 11, 'circle-color': '#ecca7a', 'circle-stroke-color': c.text, 'circle-stroke-width': 2 } });
+    gl.addLayer({ id: 'picked', type: 'circle', source: 'picked', paint: { 'circle-radius': 11, 'circle-color': c.pick, 'circle-stroke-color': c.text, 'circle-stroke-width': 2 } });
     const thick = (z5: number, z10: number, z15: number): ExpressionSpecification => ['interpolate', ['linear'], ['zoom'], 5, z5, 10, z10, 15, z15];
     gl.addLayer({
       id: 'glow',
@@ -212,7 +212,7 @@ export class TrainMap {
       source: 'bodies',
       filter: ['==', ['get', 'picked'], true],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#ecca7a', 'line-width': thick(15, 20, 26) },
+      paint: { 'line-color': c.pick, 'line-width': thick(15, 20, 26) },
     });
     gl.addLayer({
       id: 'case',
@@ -257,7 +257,7 @@ export class TrainMap {
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.5], 'text-anchor': 'top', 'text-optional': true, 'symbol-sort-key': ['-', 0, ['get', 'delay']] },
       paint: { 'text-color': c.text, 'text-halo-color': c.edge, 'text-halo-width': 1.6 },
     });
-    gl.addLayer({ id: 'ghost', type: 'circle', source: 'ghost', paint: { 'circle-radius': 9, 'circle-color': '#ecca7a', 'circle-stroke-color': c.text, 'circle-stroke-width': 3 } });
+    gl.addLayer({ id: 'ghost', type: 'circle', source: 'ghost', paint: { 'circle-radius': 9, 'circle-color': c.pick, 'circle-stroke-color': c.text, 'circle-stroke-width': 3 } });
     this.ready = true;
     this.setRoute(this.route, this.stops);
   }

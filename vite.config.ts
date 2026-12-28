@@ -6,8 +6,8 @@ const manifest = JSON.stringify({
   short_name: APP_NAME,
   start_url: '.',
   display: 'standalone',
-  background_color: '#0a3a45',
-  theme_color: '#0a3a45',
+  background_color: '#eef0f4',
+  theme_color: '#ffffff',
   icons: [192, 512].map((size) => ({ src: `icon-${size}.png`, sizes: `${size}x${size}`, type: 'image/png' })),
 });
 

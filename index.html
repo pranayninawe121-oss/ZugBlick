@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>%APP_NAME%: live trains in Germany</title>
     <meta name="description" content="See trains moving across Germany, how late they are, where they stop and what leaves your station next." />
-    <meta name="theme-color" content="#0a3a45" />
+    <meta name="theme-color" content="#ffffff" />
     <link rel="manifest" href="./site.webmanifest" />
     <link rel="apple-touch-icon" href="./icon-180.png" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
@@ -13,8 +13,11 @@
   <body>
     <div id="map"></div>
     <header id="top">
+      <div id="masthead">
+        <a id="brand" href="#" aria-label="%APP_NAME%, back to the start"></a>
+        <div id="menu"></div>
+      </div>
       <form id="search" role="search">
-        <span id="brand">%APP_NAME%</span>
         <input id="query" type="search" placeholder="Train or station" aria-label="Search for a train or station" autocomplete="off" enterkeyhint="search" />
       </form>
       <div id="results" hidden></div>

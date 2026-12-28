@@ -1,14 +1,12 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
-import '@fontsource/barlow/latin-400.css';
-import '@fontsource/barlow/latin-500.css';
-import '@fontsource/barlow/latin-600.css';
-import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource-variable/archivo/wdth.css';
 import './style.css';
 import { ApiError, fetchBoard, fetchSegments, fetchStations, fetchTrip, type Match } from './api.ts';
 import { flaps } from './flaps.ts';
 import outline from './germany.json';
 import { TrainMap, type Theme } from './map.ts';
-import { APP_NAME } from './name.ts';
+import { APP_CARS, APP_NAME } from './name.ts';
+import { trainLogo } from './train.ts';
 import {
   buildTrains, contains, decodePolyline, headingOf, inside, km, speedOf, kindOf, mergeBoard, positionOf, progress, requestFor,
   stationName, statusOf, stopDelay, trainName, tripPosition, tripStops,
@@ -286,7 +284,7 @@ function drawStations() {
 
 /** Keeps a target clear of the panel: above it on phones, right of it on wide screens. */
 const offset = (): [number, number] =>
-  innerWidth >= 800 ? [200, 0] : [0, -(size === 'closed' ? 40 : Math.min(innerHeight * 0.3, $('sheet').offsetHeight / 2 - 45))];
+  innerWidth >= 800 ? [210, 0] : [0, -(size === 'closed' ? 40 : Math.min(innerHeight * 0.3, $('sheet').offsetHeight / 2 - 45))];
 
 function flyTo(center: LngLat, zoom: number) {
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -407,7 +405,7 @@ function icon(d: string): SVGSVGElement {
 
 const head = (title: string, sub: string) =>
   el('div', { class: 'head' },
-    el('div', {}, el('h1', {}, flaps('title', title)), sub && el('p', {}, sub)),
+    el('div', {}, el('h1', {}, title), sub && el('p', {}, sub)),
     saveButton(),
     !ride && el('button', { 'aria-label': size === 'closed' ? 'Show details' : 'Hide details', 'aria-expanded': size !== 'closed', onclick: () => { size = size === 'closed' ? 'half' : 'closed'; render(); } },
       icon(size === 'closed' ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6')),
@@ -597,8 +595,8 @@ function trainView(id: string, name: string): Child[] {
     el('p', { class: 'now fixed' }, line, ' ', !dead && badge(delay)),
     el('div', { class: 'actions' },
       el('button', { class: 'main', onclick: startRide }, icon('M5 4l15 8-15 8z'), 'Ride along'),
-      el('button', { 'aria-pressed': follow, onclick: () => { follow = !follow; render(); const at = pickedAt(); if (follow && at) flyTo(at, Math.max(map.gl.getZoom(), 10)); } }, follow ? 'Following' : 'Follow'),
-      el('button', { onclick: () => share(name) }, 'Share')),
+      el('button', { 'aria-pressed': follow, onclick: () => { follow = !follow; render(); const at = pickedAt(); if (follow && at) flyTo(at, Math.max(map.gl.getZoom(), 10)); } }, icon('M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z'), follow ? 'Following' : 'Follow'),
+      el('button', { onclick: () => share(name) }, icon('M12 15V4M8 7.5L12 3.5l4 4M5 12v7h14v-7'), 'Share')),
     !dead && slider(stops),
     el('div', { class: 'body' },
       detailError && el('p', { class: 'alert' }, detailError),
@@ -628,7 +626,7 @@ function stationView(name: string): Child[] {
   const rows = board?.rows ?? [];
   return [
     head(name, ''),
-    el('div', { class: 'tabs' }, tab('Departures', false), tab('Arrivals', true), el('button', { onclick: () => share(name) }, 'Share')),
+    el('div', { class: 'tabs' }, tab('Departures', false), tab('Arrivals', true), el('button', { onclick: () => share(name) }, icon('M12 15V4M8 7.5L12 3.5l4 4M5 12v7h14v-7'), 'Share')),
     el('div', { class: 'body' },
       detailError && el('p', { class: 'now' }, detailError),
       !board && !detailError && el('p', { class: 'now' }, 'Loading trains…'),
@@ -638,9 +636,9 @@ function stationView(name: string): Child[] {
         const planned = board!.arrivals ? s.scheduledArrival : s.scheduledDeparture;
         const off = r.cancelled || r.tripCancelled;
         const where = board!.arrivals ? `from ${stationName(r.tripFrom?.name ?? '')}` : stationName(r.headsign || r.tripTo?.name || '');
-        return el('button', { class: 'row', onclick: () => openTrain(r.tripId, trainName(r.displayName)) },
+        return el('button', { class: 'row timed', onclick: () => openTrain(r.tripId, trainName(r.displayName)) },
           el('span', { class: `time${off ? ' gone' : ''}` }, flaps(`time${i}`, time(planned), i * 90)),
-          el('span', { class: 'place' }, el('b', {}, trainName(r.displayName)), ` ${where}`),
+          el('span', { class: 'place' }, el('b', {}, where), ` ${trainName(r.displayName)}`),
           badge(stopDelay(s, board!.arrivals ? 'arrival' : 'departure'), off),
           el('small', {}, track(s)));
       })),
@@ -665,7 +663,7 @@ function aboutView(): Child[] {
         link('https://transitous.org/sources/', 'data sources and licences'), '. The map is by ', link('https://openfreemap.org/', 'OpenFreeMap'), ' with ',
         link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors'), '. The country outline is from Natural Earth. ', link('./licences.txt', 'Software licences'), '.'),
       el('p', {}, 'If you find this useful, consider ', link('https://transitous.org/', 'supporting Transitous'), '.'),
-      REPO && el('p', {}, link(REPO, 'Source code'), ' · ', link(`${REPO}/issues`, 'Contact and problems')),
+      REPO && el('p', {}, 'See the ', link(REPO, 'source code'), ' or ', link(`${REPO}/issues`, 'report a problem or get in touch'), '.'),
       el('h2', {}, 'Privacy'),
       el('p', {}, 'There are no accounts, cookies or tracking. Your location stays on this device, but the map area you look at is sent to the map and train services.')),
   ];
@@ -691,7 +689,6 @@ function render(top = false) {
     else if (next && !body.querySelector('.alert')) body.scrollTop = next.getBoundingClientRect().top - body.getBoundingClientRect().top - 70;
   }
   placeMarker();
-  document.documentElement.style.setProperty('--sheet', `${sheet.offsetHeight}px`);
   document.title = view.type === 'train' || view.type === 'station' ? `${view.name} | ${APP_NAME}` : `${APP_NAME}: live trains in Germany`;
 }
 
@@ -808,18 +805,35 @@ function locate() {
 $('tools').append(
   tool('Trains near me', 'M12 2v4M12 18v4M2 12h4M18 12h4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z', locate),
   tool('Show all of Germany', 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', () => { follow = false; if (view.type === 'train') render(); flyTo([10.4, 51.2], innerWidth < 800 ? 4.7 : 5.6); }),
+);
+$('menu').append(
   tool('Switch light and dark', 'M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z', () => {
     theme = theme === 'dark' ? 'light' : 'dark';
     store('theme', theme);
     document.documentElement.dataset.theme = theme;
+    tintBrowser();
     void map.setTheme(theme);
   }),
   tool('About', 'M12 11v6M12 7h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', () => open({ type: 'about' })),
 );
 
+/** Matches the phone's status bar to the panels. */
+function tintBrowser() {
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--panel').trim());
+}
+
+$('brand').append(trainLogo(APP_CARS));
+$('brand').addEventListener('click', (event) => { event.preventDefault(); open({ type: 'home' }); });
+
+// Map buttons and credits sit on top of the panel, so they follow its height as it moves.
+new ResizeObserver(() => document.documentElement.style.setProperty('--sheet', `${$('sheet').offsetHeight}px`)).observe($('sheet'));
+
 // ---------------------------------------------------------------- start
 
-map = await TrainMap.create(theme, { center: [10.4, innerWidth < 800 ? 49.6 : 51.2], zoom: innerWidth < 800 ? 4.7 : 5.6 });
+tintBrowser();
+
+// On wide screens the panel covers the left, so the map starts further west to keep Germany in view.
+map = await TrainMap.create(theme, { center: innerWidth < 800 ? [10.4, 49.6] : [7.4, 51.2], zoom: innerWidth < 800 ? 4.7 : 5.6 });
 drawFilters();
 render();
 
