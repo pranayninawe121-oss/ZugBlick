@@ -25,7 +25,7 @@ function curve(a, b, precision) {
   return encode(pts, precision);
 }
 const DELAYS = [0, 2, 26, 8, 0, 1, 47, 3, 12, 0, 0, 5];
-let down = false;
+let down = false, twins = false;
 const HUBS = { 'Berlin Hbf': [13.3695, 52.5256], 'Hamburg Hbf': [10.0069, 53.5527], 'Hannover Hbf': [9.741, 52.3768], 'Köln Hbf': [6.9587, 50.943], 'Frankfurt (Main) Hbf': [8.6638, 50.1071], 'Leipzig Hbf': [12.382, 51.3455], 'Stuttgart Hbf': [9.1833, 48.7852], 'München Hbf': [11.5576, 48.1406] };
 /** A made-up piece of hilly ground, in the format of the real height tiles. */
 function hills() {
@@ -54,6 +54,7 @@ function segments(q) {
   for (const a of names) for (const b of names) if (a < b && (i++ % 2 === 0)) add(`t_de-DELFI_${i}`, `ICE ${700 + i}`, 'HIGHSPEED_RAIL', a, b, i, i % 9 !== 0);
   add('t_de-DELFI_641', 'ICE 641', 'HIGHSPEED_RAIL', 'Magdeburg Hbf', 'S Potsdam Hauptbahnhof', 2);
   add('t_nl-OpenOV_641', 'ICE 641', 'HIGHSPEED_RAIL', 'Magdeburg Hbf', 'S Potsdam Hauptbahnhof', 2, false);
+  if (twins) add('t_de-DELFI_twin', 'ICE 1641', 'HIGHSPEED_RAIL', 'Magdeburg Hbf', 'S Potsdam Hauptbahnhof', 2);
   add('plane', 'BQ1951', 'AIRPLANE', 'Berlin Hbf', 'München Hbf', 1);
   if (+q.get('zoom') >= 7) add('t_de-DELFI_re1', 'RE1 (73745)', 'REGIONAL_RAIL', 'S Potsdam Hauptbahnhof', 'Berlin Hbf', 3);
   return out;
@@ -109,8 +110,10 @@ const MAP_STYLE = {
   ],
 };
 
-async function start(size, hash = '') {
-  const context = await browser.newContext({ viewport: size, deviceScaleFactor: shots ? 2 : 1, hasTouch: size.width < 500, colorScheme: size.width < 500 ? 'light' : 'dark', geolocation: { longitude: 13.2, latitude: 52.45 }, permissions: ['geolocation'] });
+async function start(size, hash = '', extra = {}) {
+  const context = await browser.newContext({ viewport: size, deviceScaleFactor: shots ? 2 : 1, hasTouch: size.width < 500, colorScheme: size.width < 500 ? 'light' : 'dark', geolocation: { longitude: 13.2, latitude: 52.45 }, permissions: ['geolocation'], locale: extra.locale ?? 'en-US', serviceWorkers: extra.offline ? 'allow' : 'block' });
+  if (!extra.guide) await context.addInitScript(() => { localStorage.setItem('guide', 'done'); });
+  if (!extra.power) await context.addInitScript(() => { localStorage.setItem('power', 'full'); });
   await context.addInitScript((theme) => { if (!localStorage.getItem('theme')) localStorage.setItem('theme', theme); }, size.width < 500 ? 'light' : 'dark');
   const page = await context.newPage();
   const errors = [];
@@ -140,7 +143,7 @@ async function start(size, hash = '') {
 
 let failed = false;
 try {
-  for (const [label, size] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]]) {
+  for (const [label, size] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 800 }]].filter(() => !process.env.QUICK)) {
     const { page, errors, shot } = await start(size);
     const text = (t) => page.locator('#sheet').getByText(t).first().waitFor({ timeout: 8000 });
     await text(/^In Germany now/);
@@ -341,6 +344,7 @@ try {
     for (let y = 180; y < (wide ? 700 : 420) && !opened; y += 22)
       for (let x = wide ? 600 : 60; x < (wide ? 1000 : 320) && !opened; x += 30) {
         await page.mouse.click(x, y);
+        if (await page.locator('#pick').isVisible()) { assert.ok(await page.locator('#pick .row').count() > 1); await page.locator('#pick .row').first().click(); }
         opened = /#(train|station)=/.test(page.url());
       }
     assert.ok(opened, 'tapping the map opens a train');
@@ -350,6 +354,121 @@ try {
     assert.deepEqual(errors, []);
     await page.context().close();
     console.log(`ok ${label}`);
+  }
+
+  // German phone, first visit: tips, your station, and no English left behind.
+  {
+    const { page, errors, shot } = await start({ width: 390, height: 844 }, '', { locale: 'de-DE', guide: true });
+    const text = (t) => page.locator('#sheet').getByText(t).first().waitFor({ timeout: 8000 });
+    await text(/^Gerade in Deutschland\. \d+ % pünktlich/);
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'de');
+    await page.locator('#guide').getByText('Tippe auf einen Zug').waitFor();
+    await page.waitForTimeout(1200);
+    await shot('de-guide');
+    await page.locator('#guide').getByRole('button', { name: 'Weiter' }).click();
+    await shot('de-guide-3d');
+    await page.getByRole('button', { name: '3D-Karte' }).click();
+    await page.locator('#guide').getByText('Mitfahren', { exact: true }).waitFor();
+    await page.locator('#guide').getByRole('button', { name: 'Fertig' }).click();
+    assert.ok(await page.locator('#guide').isHidden());
+    await page.getByRole('button', { name: '3D-Karte' }).click();
+    await page.getByRole('button', { name: /Deinen Bahnhof wählen/ }).click();
+    assert.equal(await page.getByPlaceholder('Name deines Bahnhofs').count(), 1);
+    await page.fill('#query', 'Berlin Hbf');
+    await page.locator('#results .row', { hasText: 'Berlin Hbf' }).click();
+    await text('Alle Abfahrten');
+    await text('Dresden Hbf');
+    await text('+26 Min.');
+    await page.waitForTimeout(2500);
+    await shot('de-home');
+    const words = [];
+    const read = async () => words.push(await page.evaluate(() => document.body.innerText + [...document.querySelectorAll('[aria-label]')].map((n) => n.ariaLabel).join(' ')));
+    await read();
+    for (const tab of ['near', 'connect', 'log', 'trouble']) { await page.locator(`[data-tab=${tab}]`).click(); await page.waitForTimeout(900); await read(); }
+    await shot('de-trouble');
+    await page.fill('#query', 'ice641'); await page.press('#query', 'Enter');
+    await text(/Nächster Halt Potsdam Hbf/); await page.waitForTimeout(500); await read(); await shot('de-train');
+    for (const kit of ['Teilen', 'Eintragen', 'Tippen']) { await page.locator('.kit').getByRole('button', { name: kit }).click(); await read(); }
+    await page.getByRole('button', { name: 'Schließen' }).click();
+    await page.getByRole('button', { name: 'Über die App' }).click(); await read(); await shot('de-about');
+    const left = words.join(' ').replaceAll('Repairs on the line <b>near Hannover</b>', '').match(/\b(the|train|trains|station|stop|late|from|min to|with|your|loading|show|cancelled|delay|platform)\b/gi) ?? [];
+    assert.deepEqual(left, [], 'no English left');
+    await page.getByRole('button', { name: 'Switch to English' }).click();
+    await page.locator('#sheet').getByText('About').first().waitFor();
+    await page.goto('http://localhost:4179/'); await text('All departures');
+    assert.ok(await page.locator('#guide').isHidden(), 'tips show once');
+    // The station page unpins it.
+    await page.getByRole('button', { name: 'All departures' }).click();
+    await page.getByRole('button', { name: 'My station' }).click();
+    await page.getByRole('button', { name: 'Make this my station' }).waitFor();
+    assert.deepEqual(errors, []);
+    await page.context().close();
+    console.log('ok german, tips and your station');
+  }
+
+  // No signal: the app opens with the last trains, the pinned station and a train seen before.
+  {
+    const { page, errors, shot } = await start({ width: 390, height: 844 }, '', { offline: true });
+    const text = (t) => page.locator('#sheet').getByText(t).first().waitFor({ timeout: 12000 });
+    await text(/^In Germany now/);
+    await page.evaluate(() => { localStorage.setItem('station', JSON.stringify({ id: 'de-DELFI_Berlin Hbf', name: 'Berlin Hbf' })); });
+    await page.reload(); await text('All departures'); await text('Dresden Hbf');
+    await page.fill('#query', 'ice641'); await page.press('#query', 'Enter'); await text(/Next stop Potsdam Hbf/);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.waitForTimeout(1000);
+    await page.context().setOffline(true);
+    await page.unroute(/^https:/);
+    await page.goto('http://localhost:4179/');
+    await page.getByText(/^Offline\. Trains from \d\d:\d\d\.$/).waitFor({ timeout: 15000 });
+    await text('Dresden Hbf'); await text(/^Saved at/); await text(/^In Germany now/);
+    await page.waitForTimeout(1500);
+    await shot('offline-home');
+    await page.fill('#query', 'ice641'); await page.press('#query', 'Enter');
+    await text(/Next stop Potsdam Hbf/); await text(/^No connection\. Saved at/);
+    await shot('offline-train');
+    assert.deepEqual(errors, []);
+    await page.context().close();
+    console.log('ok no signal');
+  }
+
+  // Two coupled trains share one spot, so a tap asks which one is meant.
+  {
+    twins = true;
+    const { page, errors, shot } = await start({ width: 390, height: 844 });
+    await page.locator('#sheet').getByText(/^In Germany now/).waitFor();
+    await page.waitForTimeout(1500);
+    const pick = page.locator('#pick');
+    for (let y = 235; y < 285 && !(await pick.isVisible()); y += 8) for (let x = 245; x < 290 && !(await pick.isVisible()); x += 8) {
+      await page.mouse.click(x, y);
+      await page.waitForTimeout(60);
+      if (/#(train|station)=/.test(page.url())) { await page.goBack(); await page.waitForTimeout(300); }
+    }
+    await pick.getByText('Which train?').waitFor({ timeout: 2000 });
+    await shot('pick');
+    assert.ok(await pick.locator('.row').count() > 1);
+    const wanted = await pick.locator('.row b').last().textContent();
+    await pick.locator('.row').last().click();
+    assert.equal(new URLSearchParams(page.url().split('#')[1]).get('name'), wanted);
+    assert.ok(await pick.isHidden());
+    assert.deepEqual(errors, []);
+    await page.context().close();
+    twins = false;
+    console.log('ok which train');
+  }
+
+  // Light drawing comes on by itself when frames are slow, as they are without a graphics card.
+  {
+    const { page, errors, shot } = await start({ width: 390, height: 844 }, '', { power: true });
+    await page.locator('#sheet').getByText(/^In Germany now/).waitFor();
+    await page.getByRole('button', { name: 'About', exact: true }).click();
+    await page.getByRole('button', { name: 'Light', exact: true }).click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('power')), 'light');
+    await page.waitForTimeout(800);
+    await shot('light');
+    await page.getByRole('button', { name: 'Automatic' }).click();
+    assert.deepEqual(errors, []);
+    await page.context().close();
+    console.log('ok light drawing');
   }
 
   const shared = await start({ width: 390, height: 844 }, '#train=elsewhere&name=ICE+641');

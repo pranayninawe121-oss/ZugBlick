@@ -5,6 +5,7 @@ import { along, bodyOf, km, positionOf, stationName, statusOf, type LngLat, type
 import { coaches, slope } from './coaches.ts';
 import { SolidLayer, type SolidTrain } from './solid.ts';
 import { type Sight } from './extras.ts';
+import { say } from './words.ts';
 import outline from './germany.json';
 
 // Without this the bundled site has no worker file, and the map stays blank.
@@ -304,6 +305,8 @@ export class TrainMap {
   private me: LngLat | null = null;
   private hubs: HubMark[] = [];
   private solid = new SolidLayer();
+  private painted = 0;
+  private light = false;
   /** The slope each train lay on when last drawn. */
   private slopes = new Map<string, { tail: number; head: number; when: number }>();
 
@@ -325,7 +328,7 @@ export class TrainMap {
       attributionControl: {
         compact: false,
         customAttribution:
-          'Trains: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous</a>',
+          `${say('Trains')}: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous</a>`,
       },
     });
     this.steer(false);
@@ -355,6 +358,17 @@ export class TrainMap {
     if (this.ready) this.raise();
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (move) this.gl.easeTo({ pitch: on ? TILT : 0, bearing: on ? this.gl.getBearing() : 0, duration: calm ? 0 : 1100 });
+  }
+
+  /** Simpler drawing: fewer pixels, and no shadows or glow. */
+  setLight(on: boolean) {
+    this.light = on;
+    this.gl.setPixelRatio(on ? Math.min(devicePixelRatio, 1.25) : devicePixelRatio);
+    if (this.ready) this.dim();
+  }
+
+  private dim() {
+    for (const id of ['shadow', 'glow', 'trouble']) this.gl.setLayoutProperty(id, 'visibility', this.light ? 'none' : 'visible');
   }
 
   /** Changes the background. A slow answer to an earlier choice never replaces a later one. */
@@ -445,6 +459,7 @@ export class TrainMap {
     gl.setLight({ anchor: 'viewport', color: '#ffffff', intensity: 0.32, position: [1.3, 215, 32] });
     this.ready = true;
     this.raise();
+    this.dim();
     this.setRoute(this.route, this.stops);
     this.setMe(this.me);
     this.setHubs(this.hubs);
@@ -466,7 +481,12 @@ export class TrainMap {
   }
 
   /** `alone` marks a train the map has not loaded, so it has no body to draw. */
-  drawTrains(trains: Train[], now: number, pickedId: string | null, alone: LngLat | null) {
+  drawTrains(trains: Train[], now: number, pickedId: string | null, alone: LngLat | null, all = true) {
+    // Solid trains move every frame. What the map draws itself, such as labels, takes longer, so it follows less often.
+    const clock = performance.now();
+    const paint = all || clock - this.painted > (this.deep ? 60 : 30);
+    if (!paint && !this.deep) return;
+    if (paint) this.painted = clock;
     const zoom = this.gl.getZoom();
     const bodies: Feature[] = [];
     const heads: Feature[] = [];
@@ -484,12 +504,13 @@ export class TrainMap {
       bodies.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } });
       heads.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: head } });
       if (this.deep)
-        solid.push({ slices: coaches(line, width, t.kind === 'long', zoom >= 8.5), livery: shade(COLORS[this.theme][properties.status], -0.14), ...this.rest(t.id, line, slopes) });
+        solid.push({ slices: coaches(line, width, t.kind === 'long', zoom >= (this.light ? 13 : 8.5)), livery: shade(COLORS[this.theme][properties.status], -0.14), ...this.rest(t.id, line, slopes) });
       rears.push({ type: 'Feature', properties: { ...properties, bearing: bearingOf(line[1], line[0]) ?? properties.bearing + 180 }, geometry: { type: 'Point', coordinates: line[0] } });
     }
-    this.set('bodies', { type: 'FeatureCollection', features: bodies });
     this.slopes = slopes;
     if (this.deep && this.ready) this.solid.set(solid);
+    if (!paint) return;
+    this.set('bodies', { type: 'FeatureCollection', features: bodies });
     this.set('rears', { type: 'FeatureCollection', features: rears });
     this.set('trains', { type: 'FeatureCollection', features: heads });
     this.set('picked', alone ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: alone } }] } : empty);
@@ -540,6 +561,24 @@ export class TrainMap {
       ...read('waterway', 'water', (p) => /^(river|canal)$/.test(String(p.class))),
       ...read('water_name', 'water', () => true),
     ];
+  }
+
+  /** Everything a tap could mean: the nearest train, others almost as near, and a station if it is as close. */
+  hits(point: { x: number; y: number }): { trains: string[]; station?: { id: string; name: string } } {
+    if (!this.ready) return { trains: [] };
+    const r = 16;
+    const near = this.gl.queryRenderedFeatures([[point.x - r, point.y - r], [point.x + r, point.y + r]], { layers: ['trains', 'hubs', 'stops', 'stations'] })
+      .map((f) => {
+        const p = this.gl.project((f.geometry as GeoJSON.Point).coordinates as LngLat);
+        return { f, away: Math.hypot(p.x - point.x, p.y - point.y) - (f.layer.id === 'trains' ? 6 : 0) };
+      }).sort((a, b) => a.away - b.away);
+    if (!near.length) return { trains: [] };
+    const close = near.filter((n) => n.away <= near[0].away + 9);
+    const stop = close.find((n) => n.f.layer.id !== 'trains')?.f.properties;
+    return {
+      trains: [...new Set(close.filter((n) => n.f.layer.id === 'trains').map((n) => String(n.f.properties.id)))].slice(0, 6),
+      station: stop && { id: stop.id, name: stop.name },
+    };
   }
 
   /** Nearest train or station under a finger-sized area. */

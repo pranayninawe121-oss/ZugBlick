@@ -360,3 +360,33 @@ select { font: inherit; font-size: 1rem; font-weight: 560; color: var(--ink); ba
 }
 @media (max-width: 370px) { .filters button { padding: 0 10px 0 9px; gap: 6px; } .kit { padding-inline: 4px; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ------------------------------------------------ your station */
+.pin { display: flex; align-items: center; gap: 13px; width: 100%; min-height: 50px; margin: 2px 0 14px; padding: 9px 15px; border-radius: 14px; background: var(--field); text-align: left; }
+.pin svg { flex: none; color: var(--accent); }
+.pin b { font-weight: 640; } .pin small { display: block; margin-top: 2px; color: var(--muted); font-size: .9rem; }
+.pin[aria-pressed='true'] svg { fill: color-mix(in srgb, var(--accent) 25%, transparent); }
+.pin[aria-pressed] { margin: 14px 0 2px; }
+.mine { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.body .mine h2 { margin: 2px 0; } .body .mine + .note { margin: 0 0 2px; } .mine ~ .filters { padding-top: 16px; }
+#menu .lang { font-size: .95rem; font-weight: 720; font-stretch: 108%; letter-spacing: -.01em; }
+
+/* ------------------------------------------------ old data, choosing and tips */
+#stale { position: fixed; z-index: 4; top: calc(max(14px, env(safe-area-inset-top)) + 124px); left: 50%; translate: -50% 0; width: max-content; max-width: calc(100vw - 28px); padding: 8px 14px; border-radius: 11px; background: var(--ink); color: var(--panel); font-size: .92rem; font-weight: 580; }
+#pick { position: fixed; z-index: 5; width: min(320px, calc(100vw - 24px)); max-height: 60vh; overflow: auto; padding: 14px 16px 4px; border-radius: 18px; background: var(--panel); box-shadow: var(--lift); }
+#pick h2 { margin: 0 0 2px; font-size: .98rem; font-weight: 660; }
+/* Leaves the map buttons free, since one tip points at them. */
+#guide { position: fixed; z-index: 5; top: calc(max(14px, env(safe-area-inset-top)) + 126px); left: 14px; right: 76px; padding: 15px 18px 8px; border-radius: 18px; background: var(--solid); color: var(--on-solid); box-shadow: var(--lift); }
+#stale:not([hidden]) ~ #guide { margin-top: 44px; }
+#guide > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+#guide b { font-size: 1.16rem; font-weight: 700; font-stretch: 110%; letter-spacing: -.015em; }
+#guide .count { font-size: .88rem; opacity: .75; } #guide p { margin: 4px 0 2px; line-height: 1.42; }
+#guide button { min-height: 44px; padding: 0; font-weight: 620; } #guide .go { margin-left: auto; padding-left: 24px; }
+#guide :focus-visible { outline-color: currentColor; }
+.riding #guide, .riding #stale { display: none; }
+.depth.hint { animation: hint 1.6s ease-in-out infinite; box-shadow: 0 0 0 3px var(--accent) !important; border-radius: 12px !important; position: relative; z-index: 1; }
+@keyframes hint { 50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 35%, transparent); } }
+@media (min-width: 800px) {
+  #stale { top: 20px; left: calc(50% + 218px); }
+  #guide { top: 20px; left: auto; right: 78px; width: 330px; }
+}

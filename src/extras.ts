@@ -1,4 +1,5 @@
 // Logic behind connections, nearby trains, the logbook and guesses. No DOM and no network.
+import { say } from './words.ts';
 import { km, positionOf, type LngLat, type Place, type Train } from './model.ts';
 
 const MINUTE = 60_000;
@@ -105,7 +106,7 @@ export function remember(seen: Seen, name: string, day: string, delay: number): 
 export function record(seen: Seen, name: string): string | undefined {
   const days = Object.values(seen[name] ?? {});
   if (days.length < 2) return undefined;
-  return `On time on ${days.filter((d) => d < 6).length} of the ${days.length} days you looked`;
+  return say('On time on {n} of the {days} days you looked', { n: days.filter((d) => d < 6).length, days: days.length });
 }
 
 // ---------------------------------------------------------------- out of the window
@@ -117,6 +118,6 @@ export function describeView(sights: Sight[], at: LngLat): string {
     .map((s) => ({ name: s.name, d: km(at, s.at) })).filter((s) => s.d <= reach).sort((a, b) => a.d - b.d)[0]?.name;
   const town = near('town', 6);
   const water = near('water', 1);
-  return town && water ? `Passing ${town}, by the water: ${water}` : town ? `Passing ${town}` : water ? `By the water: ${water}` : '';
+  return town && water ? say('Passing {town}, by the water: {water}', { town, water }) : town ? say('Passing {town}', { town }) : water ? say('By the water: {water}', { water }) : '';
 }
 

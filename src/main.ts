@@ -12,7 +12,9 @@ import {
 } from './extras.ts';
 import { outdated, pastAt, type History } from './history.ts';
 import { APP_NAME, CREATED_BY } from './name.ts';
+import { loadData, saveData, withSaved } from './saved.ts';
 import { logo } from './train.ts';
+import { LANG, LOCALE, say, setLang } from './words.ts';
 import {
   buildTrains, contains, decodePolyline, headingOf, inside, km, speedOf, kindOf, mergeBoard, positionOf, progress, requestFor,
   stationName, statusOf, stopDelay, trainName, tripPosition, tripStops,
@@ -118,6 +120,10 @@ let theme: Theme = themeNow();
 document.documentElement.dataset.theme = theme;
 let mapKind: MapKind = MAPS.find((k) => k === store('map')) ?? 'simple';
 let deep = store('depth') === 'on';
+/** Simpler drawing for slow or tired devices. Automatic turns it on when the map stutters. */
+type Power = 'auto' | 'full' | 'light';
+let power = ((p) => (p === 'full' || p === 'light' ? p : 'auto'))(store('power')) as Power;
+let light = power === 'light';
 document.documentElement.dataset.map = mapKind;
 
 const visible = () => {
@@ -134,6 +140,14 @@ try {
   const list: unknown = JSON.parse(store('saved') ?? '[]');
   if (Array.isArray(list)) saved = list.filter((s) => s && typeof s.name === 'string' && (s.type === 'train' || typeof s.id === 'string'));
 } catch { /* start with an empty list */ }
+
+/** The station whose departures open the start panel. */
+let mine: Ref | null = ((m) => (typeof m.id === 'string' && typeof m.name === 'string' ? (m as Ref) : null))(recall<Partial<Ref>>('station', {}));
+let mineBoard: { rows: StopTime[]; at: number; old: number | null } | null = null;
+let mineRequest: AbortController | null = null;
+let mineFailed = false;
+/** True while the search is for choosing that station. */
+let choosing = false;
 
 type Link = { a: Ref; stop: Ref; b: Ref; at: number };
 let links = recall<Link[]>('connections', []).filter((l) => l?.a && l.stop && l.b && Date.now() - l.at < 86_400_000);
@@ -157,7 +171,7 @@ function toggleSaved(s: Saved) {
   const had = isSaved(s);
   saved = had ? saved.filter((x) => !(x.type === s.type && x.name === s.name)) : [s, ...saved].slice(0, 20);
   store('saved', JSON.stringify(saved));
-  toast(had ? 'Removed from saved' : 'Saved. Find it on the start panel.');
+  toast(had ? say('Removed from saved') : say('Saved. Find it on the start panel.'));
   render();
 }
 
@@ -192,7 +206,9 @@ function viewBox(): Box {
 
 function rebuild(now: number) {
   const land = outline as number[][][];
-  trains = buildTrains(segments.list, segments.precision, now).filter((t) =>
+  // With old data, trains that should have moved on are left out instead of standing still.
+  const old = now - updated > 180_000;
+  trains = buildTrains(segments.list, segments.precision, now).filter((t) => (!old || t.arr > now - 300_000) &&
     [positionOf(t, now).at, [t.from.lon, t.from.lat] as LngLat, [t.to.lon, t.to.lat] as LngLat].some((p) => inside(p, land)),
   );
 }
@@ -272,10 +288,12 @@ async function loadTrains() {
     const list = await fetchSegments(wanted.box, wanted.zoom, wanted.precision, now, request.signal);
     if (request !== mapRequest) return;
     segments = { list, precision: wanted.precision };
+    updated = Date.now();
     rebuild(now);
     loaded = wanted;
-    updated = Date.now();
     failures = 0;
+    drawStale();
+    if (wanted.zoom === 6) void saveData('trains', segments);
     if (wanted.zoom === 6) national = trains;
     noteDelays();
     drawTabs();
@@ -285,17 +303,65 @@ async function loadTrains() {
   } catch (error) {
     if (request !== mapRequest) return;
     failures++;
-    toast(
-      error instanceof ApiError && error.status === 429
-        ? 'The live data service is busy. Trying again soon.'
-        : updated
-          ? `Live update failed. Showing data from ${clock.format(updated)}.`
-          : 'Live data is not loading. Trying again soon.',
-    );
+    drawStale();
     if (view.type === 'home') render();
   }
   // Wait longer after each failure so a struggling service is not hammered.
   mapTimer = window.setTimeout(loadTrains, Math.min(REFRESH * 2 ** Math.min(failures, 3), 600_000));
+}
+
+/** Says so when the trains on the map are not live. */
+function drawStale() {
+  const off = !navigator.onLine;
+  const node = $('stale');
+  node.hidden = !off && !failures;
+  const when = { time: clock.format(updated) };
+  node.textContent = updated
+    ? say(off ? 'Offline. Trains from {time}.' : 'Live data paused. Trains from {time}.', when)
+    : off ? say('Offline. Live trains return with your signal.') : say('Live data is not loading. Trying again soon.');
+}
+
+/** Shows the last known trains at once, while live ones load. Older ones would be far from where they were. */
+async function loadLast() {
+  const kept = await loadData<typeof segments>('trains');
+  if (!kept || updated || Date.now() - kept.at > 1_800_000 || !Array.isArray(kept.data?.list)) return;
+  segments = kept.data;
+  updated = kept.at;
+  rebuild(Date.now());
+  national = trains;
+  drawStale();
+  drawTabs();
+  drawStations();
+  draw();
+  render();
+}
+
+async function loadMine() {
+  if (!mine || document.hidden || view.type !== 'home') return;
+  if (mineBoard && !mineBoard.old && Date.now() - mineBoard.at < 50_000) return;
+  mineRequest?.abort();
+  const request = (mineRequest = new AbortController());
+  const { id } = mine;
+  try {
+    const { data, old } = await withSaved(`board:${id}`, () => fetchBoard(id, false, request.signal), request.signal);
+    if (request !== mineRequest) return;
+    mineBoard = { rows: mergeBoard(data.stopTimes, false), at: Date.now(), old };
+    mineFailed = false;
+  } catch {
+    if (request !== mineRequest || request.signal.aborted) return;
+    mineFailed = true;
+  }
+  if (view.type === 'home') render();
+}
+
+function setMine(next: Ref | null) {
+  mine = next;
+  mineBoard = null;
+  mineFailed = false;
+  store('station', JSON.stringify(next ?? {}));
+  toast(next ? say('{name} is now your station.', { name: next.name }) : say('Your station was removed.'));
+  render();
+  void loadMine();
 }
 
 const HUB_REFRESH = 180_000;
@@ -353,17 +419,20 @@ async function loadDetail(first = false) {
   detailRequest?.abort();
   const request = (detailRequest = new AbortController());
   const current = view;
+  let old: number | null = null;
   try {
     if (current.type === 'train') {
-      const { legs } = await fetchTrip(current.id, request.signal);
+      const answer = await withSaved(`trip:${current.id}`, () => fetchTrip(current.id, request.signal), request.signal);
       if (request !== detailRequest) return;
+      const { legs } = answer.data;
+      old = answer.old;
       const path = legs.flatMap((l) => (l.legGeometry ? decodePolyline(l.legGeometry.points, l.legGeometry.precision) : []));
       trip = { legs, stops: tripStops(legs), path };
-      settle(current.id, trip.stops);
+      if (!old) settle(current.id, trip.stops);
       const delay = stopDelay(trip.stops[progress(trip.stops, Date.now()).next], 'arrival');
-      if (delay !== null) {
+      if (delay !== null && !old) {
         if (lastDelay?.id === current.id && Math.abs(delay - lastDelay.delay) >= 2)
-          toast(`${current.name} is now ${delay > 0 ? `${delay} min late` : 'on time'}.`);
+          toast(say(delay > 0 ? '{name} is now {n} min late.' : '{name} is now on time.', { name: current.name, n: delay }));
         lastDelay = { id: current.id, delay };
       }
       view = { ...current, name: trainName(legs[0]?.displayName ?? current.name) };
@@ -375,8 +444,10 @@ async function loadDetail(first = false) {
       }
     } else if (current.type === 'station') {
       const wantArrivals = arrivals;
-      const data = await fetchBoard(current.id, wantArrivals, request.signal);
+      const answer = await withSaved(`${wantArrivals ? 'arrivals' : 'board'}:${current.id}`, () => fetchBoard(current.id, wantArrivals, request.signal), request.signal);
       if (request !== detailRequest) return;
+      const { data } = answer;
+      old = answer.old;
       board = { rows: mergeBoard(data.stopTimes, wantArrivals), arrivals: wantArrivals };
       if (first) render(true);
       if (first && data.place) flyTo([data.place.lon, data.place.lat], Math.max(map.gl.getZoom(), 11));
@@ -402,13 +473,13 @@ async function loadDetail(first = false) {
       await settleDue(request.signal);
       if (request !== detailRequest) return;
     } else return;
-    detailError = '';
+    detailError = old ? say('No connection. Saved at {time}, so delays may have changed.', { time: clock.format(old) }) : '';
   } catch (error) {
     if (request !== detailRequest) return;
     detailError =
       error instanceof ApiError && error.status === 404
-        ? 'The timetable no longer lists this. Links to a train stop working after its journey. Search for it again.'
-        : 'This is not loading right now. It will retry in a minute.';
+        ? say('The timetable no longer lists this. Links to a train stop working after its journey. Search for it again.')
+        : say('This is not loading right now. It will retry in a minute.');
   }
   render(first);
 }
@@ -422,7 +493,9 @@ function pickedAt(): LngLat | null {
   return trip ? tripPosition(trip.stops, trip.path, now) : null;
 }
 
-function draw() {
+let ticked = 0;
+/** `all` redraws the labels and the panel too, not only what moves. */
+function draw(all = true) {
   const now = Date.now();
   const at = view.type === 'train' ? pickedAt() : null;
   const known = selectedTrain();
@@ -437,9 +510,12 @@ function draw() {
       return x > b.getWest() - w && x < b.getEast() + w && y > b.getSouth() - h && y < b.getNorth() + h;
     });
   }
-  map.drawTrains(list, now, hoverId ?? known?.id ?? null, known ? null : at);
-  placeMarker();
-  tickPanel(now);
+  map.drawTrains(list, now, hoverId ?? known?.id ?? null, known ? null : at, all);
+  if (all || now - ticked > 250) {
+    ticked = now;
+    placeMarker();
+    tickPanel(now);
+  }
   if (follow && at && !map.gl.isMoving()) map.gl.easeTo({ center: at, offset: offset(), duration: 900, easing: (t) => t });
 }
 
@@ -492,13 +568,13 @@ const RIDE_ANGLE = 38;
 function rideAt(train: Train, now: number): LngLat {
   if (!deep) return positionOf(train, now).at;
   const speed = speedOf(train, now);
-  // The map draws the train a moment after the camera moves, so the camera waits for it.
-  return positionOf(train, now - 80 - (speed ? Math.min(20_000, (0.09 / speed) * 3_600_000) : 0)).at;
+  return positionOf(train, now - (speed ? Math.min(20_000, (0.09 / speed) * 3_600_000) : 0)).at;
 }
 
 function startRide() {
   const train = selectedTrain();
-  if (!train) return toast('This train is not on the map right now.');
+  if (!train) return toast(say('This train is not on the map right now.'));
+  guideDone(2);
   const now = Date.now();
   const flat = matchMedia('(prefers-reduced-motion: reduce)').matches;
   follow = false;
@@ -533,7 +609,30 @@ function rideFrame() {
     const line = document.querySelector('.passing');
     if (line) line.textContent = text;
   }
+  draw(false); // In the same frame as the camera, so the train does not shake.
+  watchPace();
   ride.frame = requestAnimationFrame(rideFrame);
+}
+
+let frames = { last: 0, count: 0, sum: 0, slow: 0 };
+/** Turns on simpler drawing after about ten seconds below 18 frames a second. */
+function watchPace() {
+  if (power !== 'auto' || light) return;
+  const now = performance.now();
+  const gap = now - frames.last;
+  frames.last = now;
+  if (gap > 1000) return; // The app was in the background.
+  frames.sum += gap;
+  if (++frames.count < 60) return;
+  frames = { last: now, count: 0, sum: 0, slow: frames.sum / 60 > 55 ? frames.slow + 1 : 0 };
+  if (frames.slow < 3) return;
+  setLight(true);
+  toast(say('Simpler drawing is on, to keep the map smooth.'));
+}
+function setLight(on: boolean) {
+  light = on;
+  map.setLight(on);
+  draw();
 }
 
 function stopRide() {
@@ -574,7 +673,10 @@ function open(next: View, push = true) {
   }
   render(true);
   draw();
-  if (next.type === 'train') void loadHistory();
+  choosing = false;
+  hidePick();
+  if (next.type === 'home') void loadMine();
+  if (next.type === 'train') { void loadHistory(); guideDone(0); }
   if (next.type !== 'home' && next.type !== 'about' && next.type !== 'near') void loadDetail(true);
 }
 
@@ -603,7 +705,7 @@ function fromHash(): View {
   const station = params.get('station');
   const ref = (key: string, label: string): Ref | undefined => {
     const id = params.get(key);
-    return id ? { id, name: params.get(label) || 'Train' } : undefined;
+    return id ? { id, name: params.get(label) || say('Train') } : undefined;
   };
   const a = ref('connect', 'aname');
   if (a) {
@@ -611,8 +713,8 @@ function fromHash(): View {
     return { type: 'connect', a, stop, b: stop && ref('b', 'bname') };
   }
   const guess = params.has('guess') ? Math.round(Number(params.get('guess'))) : NaN;
-  if (train) return { type: 'train', id: train, name: name || 'Train', to: params.get('to') ?? undefined, guess: guess >= 0 && guess <= 300 ? guess : undefined };
-  if (station) return { type: 'station', id: station, name: name || 'Station' };
+  if (train) return { type: 'train', id: train, name: name || say('Train'), to: params.get('to') ?? undefined, guess: guess >= 0 && guess <= 300 ? guess : undefined };
+  if (station) return { type: 'station', id: station, name: name || say('Station') };
   return { type: 'home' };
 }
 
@@ -625,8 +727,8 @@ const openStation = (p: { stopId?: string; name: string }) =>
 // ---------------------------------------------------------------- panel
 
 function badge(delay: number | null, cancelled = false): HTMLElement {
-  if (cancelled) return el('span', { class: 'badge verylate' }, 'Cancelled');
-  const text = delay === null ? 'No live data' : delay > 0 ? `+${delay} min` : delay < 0 ? `${-delay} min early` : 'On time';
+  if (cancelled) return el('span', { class: 'badge verylate' }, say('Cancelled'));
+  const text = delay === null ? say('No live data') : delay > 0 ? say('+{n} min', { n: delay }) : delay < 0 ? say('{n} min early', { n: -delay }) : say('On time');
   return el('span', { class: `badge ${statusOf(delay)}` }, text);
 }
 
@@ -644,15 +746,15 @@ const head = (title: string, sub: string) =>
   el('div', { class: 'head' },
     el('div', {}, el('h1', {}, title), sub && el('p', {}, sub)),
     saveButton(),
-    !ride && el('button', { 'aria-label': size === 'closed' ? 'Show details' : 'Hide details', 'aria-expanded': size !== 'closed', onclick: () => { size = size === 'closed' ? 'half' : 'closed'; render(); } },
+    !ride && el('button', { 'aria-label': size === 'closed' ? say('Show details') : say('Hide details'), 'aria-expanded': size !== 'closed', onclick: () => { size = size === 'closed' ? 'half' : 'closed'; render(); } },
       icon(size === 'closed' ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6')),
-    !['home', 'near', 'log', 'trouble'].includes(view.type) && !(view.type === 'connect' && !view.a) && !ride && el('button', { 'aria-label': 'Close', onclick: () => open(view.type === 'connect' ? { type: 'connect' } : { type: 'home' }) }, icon('M6 6l12 12M18 6L6 18')));
+    !['home', 'near', 'log', 'trouble'].includes(view.type) && !(view.type === 'connect' && !view.a) && !ride && el('button', { 'aria-label': say('Close'), onclick: () => open(view.type === 'connect' ? { type: 'connect' } : { type: 'home' }) }, icon('M6 6l12 12M18 6L6 18')));
 
 function saveButton(): HTMLElement | null {
   const s = savable();
   if (!s || ride) return null;
   const on = isSaved(s);
-  return el('button', { class: on ? 'saved' : '', 'aria-label': on ? 'Remove from saved' : 'Save', 'aria-pressed': on, onclick: () => toggleSaved(s) },
+  return el('button', { class: on ? 'saved' : '', 'aria-label': on ? say('Remove from saved') : say('Save'), 'aria-pressed': on, onclick: () => toggleSaved(s) },
     icon('M12 3.5l2.6 5.3 5.9.9-4.2 4.1 1 5.8-5.3-2.7-5.3 2.7 1-5.8-4.2-4.1 5.9-.9z'));
 }
 
@@ -660,15 +762,15 @@ const track = (p: Place): Child => {
   if (!p.track) return null;
   const moved = platformChange(p);
   return moved
-    ? el('span', { class: 'moved' }, `Platform ${moved.to}, not ${moved.from}`)
-    : `Platform ${p.track.replace(/^(Gl\.|Gleis)\s*/i, '')}`;
+    ? el('span', { class: 'moved' }, say('Platform {to}, not {from}', moved))
+    : say('Platform {n}', { n: p.track.replace(/^(Gl\.|Gleis)\s*/i, '') });
 };
 
 function trainRow(t: Train, extra?: string) {
   const point = (id: string | null) => () => { hoverId = id; draw(); };
   return el('button', { class: 'row', onclick: () => openTrain(t.id, t.name), onmouseenter: point(t.id), onmouseleave: point(null), onfocus: point(t.id), onblur: point(null) },
     el('b', {}, t.name),
-    el('span', {}, `to ${stationName(t.to.name)}`),
+    el('span', {}, say('to {place}', { place: stationName(t.to.name) })),
     badge(t.delay),
     extra ? el('small', {}, extra) : null);
 }
@@ -678,29 +780,50 @@ function homeView(): Child[] {
   const list = visible();
   const live = all.filter((t) => t.delay !== null);
   const punctual = live.filter((t) => statusOf(t.delay) === 'ontime').length;
-  const scope = map.gl.getZoom() < 7 ? 'in Germany' : 'around this area';
   const worst = list.filter((t) => t.delay !== null && t.delay >= 6).sort((a, b) => b.delay! - a.delay!).slice(0, 15);
-  const title = updated ? `${list.length} trains` : failures ? 'No live data' : 'Loading';
+  const title = updated ? say('{n} trains', { n: list.length }) : failures ? say('No live data') : say('Loading');
   const sub = live.length
-    ? `${scope[0].toUpperCase()}${scope.slice(1)} now. ${Math.round((punctual / live.length) * 100)}% on time.`
-    : failures && !updated ? 'The live service is not answering. Trying again soon.' : '';
+    ? say(map.gl.getZoom() < 7 ? 'In Germany now. {n}% on time.' : 'Around this area now. {n}% on time.', { n: Math.round((punctual / live.length) * 100) })
+    : failures && !updated ? say('The live service is not answering. Trying again soon.') : '';
   return [
     head(title, sub),
     el('div', { class: 'body' },
+      ...mineView(),
       filterRow(),
       all.length > 0 && delayBar(all),
-      saved.length > 0 && el('h2', {}, 'Saved'),
+      saved.length > 0 && el('h2', {}, say('Saved')),
       saved.length > 0 && el('div', {}, ...saved.map(savedRow)),
-      worst.length > 0 && el('h2', {}, 'Most delayed now'),
+      worst.length > 0 && el('h2', {}, say('Most delayed now')),
       el('div', {}, ...worst.map((t) => trainRow(t))),
       updated > 0 && map.gl.getZoom() < 7 &&
-        el('p', { class: 'note' }, 'This view shows long-distance trains. Zoom in for regional trains and S-Bahn.'),
-      updated > 0 && el('p', { class: 'note' }, `Updated ${clock.format(updated)}. Positions are estimated from stop times, not GPS.`),
-      el('p', { class: 'credit' }, 'Created by ', el('b', {}, CREATED_BY))),
+        el('p', { class: 'note' }, say('This view shows long-distance trains. Zoom in for regional trains and S-Bahn.')),
+      updated > 0 && el('p', { class: 'note' }, say('Updated {time}. Positions are estimated from stop times, not GPS.', { time: clock.format(updated) })),
+      el('p', { class: 'credit' }, say('Created by '), el('b', {}, CREATED_BY))),
   ];
 }
 
-const GROUPS: [Status, string][] = [['ontime', 'On time'], ['late', '6 to 19 min'], ['verylate', '20 min or more'], ['unknown', 'No live data']];
+/** Your station's next departures, or an invitation to choose one. */
+function mineView(): Child[] {
+  if (!mine)
+    return [el('button', { class: 'pin', onclick: () => {
+      choosing = true;
+      const box = $<HTMLInputElement>('query');
+      box.placeholder = say('Type the name of your station');
+      box.focus();
+    } }, icon(HOUSE), el('span', {}, el('b', {}, say('Add your station')), el('small', {}, say('Its next departures show here first.'))))];
+  const station = mine;
+  const now = Date.now();
+  const rows = (mineBoard?.rows ?? []).filter((r) => Date.parse(r.place.departure ?? r.place.scheduledDeparture ?? '') > now - 30_000).slice(0, 4);
+  return [
+    el('div', { class: 'mine' }, el('h2', {}, station.name), el('button', { class: 'link', onclick: () => { arrivals = false; open({ type: 'station', ...station }); } }, say('All departures'))),
+    mineBoard?.old ? el('p', { class: 'note' }, say('Saved at {time}', { time: clock.format(mineBoard.old) })) : null,
+    ...rows.map((r, i) => boardRow(r, i, false, () => openTrain(r.tripId, trainName(r.displayName)))),
+    !rows.length && el('p', { class: 'note' }, mineBoard ? say('No more departures soon.') : mineFailed ? say('Departures are not loading right now.') : say('Loading trains…')),
+  ];
+}
+const HOUSE = 'M4 11.500L12 5l8 6.500M6.500 10v9h11v-9M10.500 19v-5h3v5';
+
+const GROUPS: [Status, string][] = [['ontime', say('On time')], ['late', say('6 to 19 min')], ['verylate', say('20 min or more')], ['unknown', say('No live data')]];
 
 /** Shows how trains are doing. Tapping a group hides or shows it on the map. */
 function delayBar(all: Train[]): HTMLElement {
@@ -708,7 +831,7 @@ function delayBar(all: Train[]): HTMLElement {
   return el('div', { class: 'delays' },
     el('div', { class: 'bar', 'aria-hidden': 'true' }, ...GROUPS.filter(([s]) => count(s)).map(([s]) =>
       el('span', { class: `${s}${muted.has(s) ? ' off' : ''}`, style: `flex-grow:${count(s)}` }))),
-    el('div', { class: 'legend', role: 'group', 'aria-label': 'Show trains by delay' }, ...GROUPS.map(([s, label]) =>
+    el('div', { class: 'legend', role: 'group', 'aria-label': say('Show trains by delay') }, ...GROUPS.map(([s, label]) =>
       el('button', { 'aria-pressed': !muted.has(s), onclick: () => {
         if (!muted.delete(s)) muted.add(s);
         drawStations(); draw(); render();
@@ -716,19 +839,19 @@ function delayBar(all: Train[]): HTMLElement {
 }
 
 function savedRow(s: Saved): HTMLElement {
-  if (s.type === 'station') return el('button', { class: 'row', onclick: () => open({ type: 'station', id: s.id, name: s.name }) }, el('b', {}, s.name), el('span'), el('span', { class: 'badge unknown' }, 'Departures'));
+  if (s.type === 'station') return el('button', { class: 'row', onclick: () => open({ type: 'station', id: s.id, name: s.name }) }, el('b', {}, s.name), el('span'), el('span', { class: 'badge unknown' }, say('Departures')));
   const running = trains.find((t) => t.name === s.name);
   if (running) return trainRow(running, record(seen, s.name));
-  return el('button', { class: 'row', onclick: () => toast(map.gl.getZoom() < 7 ? `${s.name} is not running right now.` : 'Show all of Germany to look for this train.') }, el('b', {}, s.name), el('span'), el('span', { class: 'badge unknown' }, 'Not on the map'), el('small', {}, record(seen, s.name) ?? null));
+  return el('button', { class: 'row', onclick: () => toast(map.gl.getZoom() < 7 ? say('{name} is not running right now.', { name: s.name }) : say('Show all of Germany to look for this train.')) }, el('b', {}, s.name), el('span'), el('span', { class: 'badge unknown' }, say('Not on the map')), el('small', {}, record(seen, s.name) ?? null));
 }
 
 /** Describes where a train is at a given time, in words. */
 function whereabouts(stops: Place[], at: number): string {
   const p = progress(stops, at);
-  if (p.state !== 'moving') return `at ${stationName(stops[p.next].name)}`;
+  if (p.state !== 'moving') return say('at {place}', { place: stationName(stops[p.next].name) });
   let prev = p.next - 1;
   while (prev > 0 && stops[prev].cancelled) prev--;
-  return `between ${stationName(stops[prev].name)} and ${stationName(stops[p.next].name)}`;
+  return say('between {a} and {b}', { a: stationName(stops[prev].name), b: stationName(stops[p.next].name) });
 }
 
 /** The whole journey on one line. Drag the train to see where it will be. */
@@ -737,7 +860,7 @@ function slider(stops: Place[]): HTMLElement | null {
   const to = Date.parse(stops[stops.length - 1].arrival ?? '');
   if (!(to > from)) return null;
   const share = (t: number) => Math.min(1, Math.max(0, (t - from) / (to - from)));
-  const input = el('input', { type: 'range', min: 0, max: Math.round((to - from) / 1000), step: 30, 'aria-label': 'Look at another time on this journey' }) as HTMLInputElement;
+  const input = el('input', { type: 'range', min: 0, max: Math.round((to - from) / 1000), step: 30, 'aria-label': say('Look at another time on this journey') }) as HTMLInputElement;
   const words = el('p', { class: 'when' });
   const back = el('button', { class: 'link', onclick: () => {
     scrub = null;
@@ -745,14 +868,14 @@ function slider(stops: Place[]): HTMLElement | null {
     render();
     const at = pickedAt();
     if (at) flyTo(at, map.gl.getZoom());
-  } }, 'Back to now');
+  } }, say('Back to now'));
   const paint = () => {
     const t = scrub ?? Date.now();
     box.style.setProperty('--x', String(share(t)));
     if (document.activeElement !== input || scrub === null) input.value = String((t - from) / 1000);
-    const text = scrub === null ? 'Drag the train to look ahead' : `At ${clock.format(t)} ${whereabouts(stops, t)}`;
+    const text = scrub === null ? say('Drag the train to look ahead') : say('At {time} {where}', { time: clock.format(t), where: whereabouts(stops, t) });
     words.textContent = text;
-    input.setAttribute('aria-valuetext', scrub === null ? `Now, ${whereabouts(stops, t)}` : text);
+    input.setAttribute('aria-valuetext', scrub === null ? say('Now, {where}', { where: whereabouts(stops, t) }) : text);
     back.hidden = scrub === null;
   };
   const box = el('div', { class: 'journey' },
@@ -789,24 +912,24 @@ function rideText(now: number): string {
   if (!train) return '';
   const speed = speedOf(train, now);
   const minutes = Math.max(0, Math.ceil((train.arr - now) / 60000));
-  if (speed === null) return `At ${stationName(now < train.dep ? train.from.name : train.to.name)}`;
-  return `${stationName(train.to.name)} in ${minutes} min, averaging ${speed} km/h`;
+  if (speed === null) return say('At {place}', { place: stationName(now < train.dep ? train.from.name : train.to.name) });
+  return say('{place} in {n} min, averaging {speed} km/h', { place: stationName(train.to.name), n: minutes, speed });
 }
 
 function rideView(name: string): Child[] {
   return [
     head(name, ''),
-    el('div', { class: 'ride' }, el('div', {}, el('p', { class: 'rideline' }, rideText(Date.now())), el('p', { class: 'passing' })), el('button', { onclick: stopRide }, 'Leave ride')),
+    el('div', { class: 'ride' }, el('div', {}, el('p', { class: 'rideline' }, rideText(Date.now())), el('p', { class: 'passing' })), el('button', { onclick: stopRide }, say('Leave ride'))),
   ];
 }
 
 function trainView(id: string, name: string): Child[] {
   const leg = trip?.legs[0];
   const lastStop = trip?.stops[trip.stops.length - 1];
-  const sub = lastStop ? `to ${stationName(lastStop.name)}${leg?.agencyName ? `, ${leg.agencyName}` : ''}` : '';
+  const sub = lastStop ? `${say('to {place}', { place: stationName(lastStop.name) })}${leg?.agencyName ? `, ${leg.agencyName}` : ''}` : '';
   const out: Child[] = [head(name, sub)];
   if (!trip) {
-    out.push(el('div', { class: 'body' }, el('p', { class: 'now' }, detailError || 'Loading stops…')));
+    out.push(el('div', { class: 'body' }, el('p', { class: 'now' }, detailError || say('Loading stops…'))));
     return out;
   }
   const { legs, stops } = trip;
@@ -815,18 +938,18 @@ function trainView(id: string, name: string): Child[] {
   const next = stops[p.next];
   const delay = stopDelay(next, p.state === 'before' || p.state === 'standing' ? 'departure' : 'arrival');
   const place = stationName(next.name);
-  const line = dead ? 'This train is cancelled.'
-    : p.state === 'before' ? `Leaves ${place} at ${time(next.departure)}.`
-    : p.state === 'standing' ? `At ${place}. Leaves at ${time(next.departure)}.`
-    : p.state === 'moving' ? `Next stop ${place} at ${time(next.arrival)}.`
-    : `Arrived at ${place} at ${time(next.arrival)}.`;
+  const line = dead ? say('This train is cancelled.')
+    : p.state === 'before' ? say('Leaves {place} at {time}.', { place, time: time(next.departure) })
+    : p.state === 'standing' ? say('At {place}. Leaves at {time}.', { place, time: time(next.departure) })
+    : p.state === 'moving' ? say('Next stop {place} at {time}.', { place, time: time(next.arrival) })
+    : say('Arrived at {place} at {time}.', { place, time: time(next.arrival) });
   const alerts = [...new Set(legs.flatMap((l) => l.alerts ?? []).map((a) => a.headerText || a.descriptionText || '').filter(Boolean))];
   out.push(el('div', { class: 'body flush' },
     !dead && arrivalCard(stops),
     el('p', { class: 'now fixed' }, line, ' ', !dead && badge(delay)),
     pastLine(name, stops),
     el('div', { class: 'actions' },
-      el('button', { class: 'main', onclick: startRide }, icon('M5 4l15 8-15 8z'), 'Ride along')),
+      el('button', { class: 'main', onclick: startRide }, icon('M5 4l15 8-15 8z'), say('Ride along'))),
     trainTools(),
     formView(stops),
     !dead && !form && slider(stops),
@@ -843,13 +966,13 @@ function arrivalCard(stops: Place[]): Child {
   if (view.type !== 'train' || !view.to) return null;
   const stop = stops[findStop(stops, { name: view.to }, stationName)];
   if (!stop?.arrival) return null;
-  if (stop.cancelled) return el('p', { class: 'alert arrive' }, `${view.to} is cancelled on this journey.`);
+  if (stop.cancelled) return el('p', { class: 'alert arrive' }, say('{place} is cancelled on this journey.', { place: view.to }));
   const minutes = Math.ceil((Date.parse(stop.arrival) - Date.now()) / 60_000);
-  const wait = minutes > 90 ? `in ${Math.floor(minutes / 60)} h ${minutes % 60} min` : `in ${minutes} min`;
+  const wait = minutes > 90 ? say('in {h} h {n} min', { h: Math.floor(minutes / 60), n: minutes % 60 }) : say('in {n} min', { n: minutes });
   const delay = stopDelay(stop, 'arrival');
-  const late = delay === null ? 'no live data' : delay > 0 ? `${delay} min late` : 'on time';
+  const late = delay === null ? say('no live data') : delay > 0 ? say('{n} min late', { n: delay }) : say('on time');
   return el('div', { class: 'arrive' },
-    el('span', {}, `${minutes > 0 ? 'Arrives' : 'Arrived'} at ${view.to}`),
+    el('span', {}, say(minutes > 0 ? 'Arrives at {place}' : 'Arrived at {place}', { place: view.to })),
     el('strong', {}, time(stop.arrival)),
     el('span', {}, [minutes > 0 && wait, late].filter(Boolean).join(', ')),
     track(stop) && el('small', {}, track(stop)));
@@ -872,7 +995,7 @@ function pastLine(name: string, stops: Place[]): Child {
   const found = findPast(name, stops);
   if (!found) {
     const long = /^(ICE|IC|EC|ECE|RJX?|NJ|EN|FLX|TGV|THA|EST)\s*\d/.test(name);
-    return el('p', { class: 'pastline none' }, long ? 'No past punctuality for this train yet.' : 'Past punctuality covers ICE, IC and other long-distance trains only.');
+    return el('p', { class: 'pastline none' }, long ? say('No past punctuality for this train yet.') : say('Past punctuality covers ICE, IC and other long-distance trains only.'));
   }
   const { stop, past } = found;
   return el('button', { class: 'pastline', onclick: () => {
@@ -880,28 +1003,28 @@ function pastLine(name: string, stops: Place[]): Child {
     form = null;
     render();
     document.querySelector('.past')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  } }, el('span', {}, el('b', {}, `Late ${past.share}% of the time`), ` at ${stop}`), icon('M9 6l6 6-6 6'));
+  } }, el('span', {}, el('b', {}, say('Late {n}% of the time', { n: past.share })), say(' at {place}', { place: stop })), icon('M9 6l6 6-6 6'));
 }
 
 function pastCard(name: string, stops: Place[]): Child {
   const found = findPast(name, stops);
   if (!found || !pastData) return null;
   const { stop: wanted, past } = found;
-  const month = new Intl.DateTimeFormat('en-GB', { month: 'long', timeZone: 'UTC' });
+  const month = new Intl.DateTimeFormat(LOCALE, { month: 'long', timeZone: 'UTC' });
   const from = month.format(Date.parse(pastData.from));
   const to = month.format(Date.parse(pastData.to));
   const part = (count: number, status: Status) => count > 0 && el('span', { class: status, style: `flex-grow:${count}` });
-  const min = (n: number) => (n > 0 ? `${n} min late` : 'on time');
+  const min = (n: number) => (n > 0 ? say('{n} min late', { n }) : say('on time'));
   return el('section', { class: 'past' },
-    el('h2', {}, 'How punctual is it usually?'),
-    el('p', {}, `At ${wanted}, on ${past.days} days ${from === to ? `in ${from}` : `from ${from} to ${to}`}.`),
+    el('h2', {}, say('How punctual is it usually?')),
+    el('p', {}, from === to ? say('At {place}, on {n} days in {month}.', { place: wanted, n: past.days, month: from }) : say('At {place}, on {n} days from {from} to {to}.', { place: wanted, n: past.days, from, to })),
     el('div', { class: 'bar', 'aria-hidden': 'true' }, part(past.ran - past.late, 'ontime'), part(past.late, 'late'), part(past.cancelled, 'verylate')),
     el('ul', {},
-      el('li', {}, el('i', { class: 'ontime' }), `On time on ${past.ran - past.late} days`),
-      el('li', {}, el('i', { class: 'late' }), `6 min late or more on ${past.late}`),
-      past.cancelled > 0 && el('li', {}, el('i', { class: 'verylate' }), `Cancelled on ${past.cancelled}`)),
-    el('p', {}, `Usually ${min(past.typical)}. One day in ten, ${past.bad} min or more.`),
-    outdated(pastData, today()) && el('p', { class: 'note' }, 'These figures are from before the December timetable change. This train may run differently now.'));
+      el('li', {}, el('i', { class: 'ontime' }), say('On time on {n} days', { n: past.ran - past.late })),
+      el('li', {}, el('i', { class: 'late' }), say('6 min late or more on {n}', { n: past.late })),
+      past.cancelled > 0 && el('li', {}, el('i', { class: 'verylate' }), say('Cancelled on {n}', { n: past.cancelled }))),
+    el('p', {}, say('Usually {typical}. One day in ten, {n} min or more.', { typical: min(past.typical), n: past.bad })),
+    outdated(pastData, today()) && el('p', { class: 'note' }, say('These figures are from before the December timetable change. This train may run differently now.')));
 }
 
 function trainTools(): HTMLElement {
@@ -918,16 +1041,16 @@ function trainTools(): HTMLElement {
     document.querySelector('.kit')?.scrollIntoView({ block: 'nearest' });
   };
   return el('div', { class: 'kit' },
-    item(follow ? 'Following' : 'Follow', 'M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', follow, () => {
+    item(follow ? say('Following') : say('Follow'), 'M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', follow, () => {
       follow = !follow;
       render();
       const at = pickedAt();
       if (follow && at) flyTo(at, Math.max(map.gl.getZoom(), 10));
     }),
-    item('Share', 'M12 15V4M8 7.5L12 3.500l4 4M5 12v7h14v-7', form === 'share', toggle('share')),
-    item('Connect', 'M4 7h9a4 4 0 0 1 4 4v6M13.500 13.500L17 17l3.500-3.500', false, () => open({ type: 'connect', a: { id: current.id, name: current.name } })),
-    item('Log', 'M6 4h12v16l-6-3.500L6 20zM9.500 9h5', form === 'log', toggle('log')),
-    item('Guess', 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4.500l3 2', form === 'guess', toggle('guess')));
+    item(say('Share'), 'M12 15V4M8 7.5L12 3.500l4 4M5 12v7h14v-7', form === 'share', toggle('share')),
+    item(say('Connect'), 'M4 7h9a4 4 0 0 1 4 4v6M13.500 13.500L17 17l3.500-3.500', false, () => open({ type: 'connect', a: { id: current.id, name: current.name } })),
+    item(say('Log'), 'M6 4h12v16l-6-3.500L6 20zM9.500 9h5', form === 'log', toggle('log')),
+    item(say('Guess'), 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4.500l3 2', form === 'guess', toggle('guess')));
 }
 
 function formView(stops: Place[]): Child {
@@ -940,14 +1063,14 @@ function formView(stops: Place[]): Child {
   if (!form && friend !== undefined && ahead.length && !guesses.some((g) => g.id === id)) form = 'guess';
   if (form === 'share') {
     return el('div', { class: 'form' },
-      el('h2', {}, 'Where do you get off?'),
-      el('p', { class: 'note' }, 'Friends see your arrival time, and it keeps updating.'),
+      el('h2', {}, say('Where do you get off?')),
+      el('p', { class: 'note' }, say('Friends see your arrival time, and it keeps updating.')),
       ...ahead.map((s) => el('button', { class: 'row', onclick: () => {
         const to = stationName(s.name);
         const delay = stopDelay(s, 'arrival');
-        void share(name, hashOf({ type: 'train', id, name, to }), `I'm on ${name}, arriving at ${to} at ${time(s.arrival)}${delay && delay > 0 ? ` (${delay} min late)` : ''}. Follow along:`);
+        void share(name, hashOf({ type: 'train', id, name, to }), say(delay && delay > 0 ? "I'm on {name}, arriving at {place} at {time} ({n} min late). Follow along:" : "I'm on {name}, arriving at {place} at {time}. Follow along:", { name, place: to, time: time(s.arrival), n: delay ?? 0 }));
       } }, el('b', {}, stationName(s.name)), el('span'), el('span', { class: 'badge' }, time(s.arrival)))),
-      el('button', { class: 'link', onclick: () => share(name, hashOf({ type: 'train', id, name })) }, 'Share the train without a stop'));
+      el('button', { class: 'link', onclick: () => share(name, hashOf({ type: 'train', id, name })) }, say('Share the train without a stop')));
   }
   if (form === 'log') {
     const names = served.map((s) => stationName(s.name));
@@ -959,10 +1082,10 @@ function formView(stops: Place[]): Child {
     const start = names.indexOf(formFrom);
     if (names.indexOf(formTo) <= start) formTo = names[names.length - 1];
     return el('div', { class: 'form' },
-      el('h2', {}, 'Add to your logbook'),
+      el('h2', {}, say('Add to your logbook')),
       el('div', { class: 'pair' },
-        pick('Got on at', formFrom, names.slice(0, -1), (v) => (formFrom = v)),
-        pick('Got off at', formTo, names.slice(start + 1), (v) => (formTo = v))),
+        pick(say('Got on at'), formFrom, names.slice(0, -1), (v) => (formFrom = v)),
+        pick(say('Got off at'), formTo, names.slice(start + 1), (v) => (formTo = v))),
       el('button', { class: 'solid', onclick: () => {
         const from = stops.findIndex((s) => !s.cancelled && stationName(s.name) === formFrom);
         const to = stops.findIndex((s) => !s.cancelled && stationName(s.name) === formTo);
@@ -973,32 +1096,32 @@ function formView(stops: Place[]): Child {
         form = null;
         size = 'half';
         render();
-        toast('Trip added to your logbook.');
-      } }, 'Add trip'));
+        toast(say('Trip added to your logbook.'));
+      } }, say('Add trip')));
   }
   if (form === 'guess') {
     const end = stationName(last.name);
     const mine = guesses.find((g) => g.id === id);
     if (mine) {
       return el('div', { class: 'form' },
-        el('h2', {}, `Your guess: ${mine.guess ? `${mine.guess} min late` : 'on time'}`),
-        el('p', { class: 'note' }, `${mine.friend !== undefined ? `Your friend says ${mine.friend} min. ` : ''}The result appears in your logbook after the train reaches ${mine.stop}.`),
-        el('button', { class: 'solid', onclick: () => share(name, hashOf({ type: 'train', id, name, guess: mine.guess }), `I think ${name} will reach ${mine.stop} ${mine.guess} min late. What's your guess?`) }, 'Challenge a friend'));
+        el('h2', {}, say('Your guess: {what}', { what: mine.guess ? say('{n} min late', { n: mine.guess }) : say('on time') })),
+        el('p', { class: 'note' }, `${mine.friend !== undefined ? say('Your friend says {n} min. ', { n: mine.friend }) : ''}${say('The result appears in your logbook after the train reaches {place}.', { place: mine.stop })}`),
+        el('button', { class: 'solid', onclick: () => share(name, hashOf({ type: 'train', id, name, guess: mine.guess }), say("I think {name} will reach {place} {n} min late. What's your guess?", { name, place: mine.stop, n: mine.guess })) }, say('Challenge a friend')));
     }
-    if (!ahead.includes(last)) return el('div', { class: 'form' }, el('p', { class: 'note' }, 'This train has arrived, so guessing is closed.'));
+    if (!ahead.includes(last)) return el('div', { class: 'form' }, el('p', { class: 'note' }, say('This train has arrived, so guessing is closed.')));
     const step = (by: number) => () => { formGuess = Math.min(300, Math.max(0, formGuess + by)); render(); };
     return el('div', { class: 'form' },
-      el('h2', {}, `How late will it reach ${end}?`),
-      friend !== undefined && el('p', { class: 'note' }, `Your friend says ${friend} min. Can you get closer?`),
+      el('h2', {}, say('How late will it reach {place}?', { place: end })),
+      friend !== undefined && el('p', { class: 'note' }, say('Your friend says {n} min. Can you get closer?', { n: friend })),
       el('div', { class: 'stepper' },
-        el('button', { 'aria-label': '5 less', onclick: step(-5) }, '−5'), el('button', { 'aria-label': '1 less', onclick: step(-1) }, '−1'),
-        el('output', {}, `${formGuess} min`),
-        el('button', { 'aria-label': '1 more', onclick: step(1) }, '+1'), el('button', { 'aria-label': '5 more', onclick: step(5) }, '+5')),
+        el('button', { 'aria-label': say('5 less'), onclick: step(-5) }, '−5'), el('button', { 'aria-label': say('1 less'), onclick: step(-1) }, '−1'),
+        el('output', {}, say('{n} min', { n: formGuess })),
+        el('button', { 'aria-label': say('1 more'), onclick: step(1) }, '+1'), el('button', { 'aria-label': say('5 more'), onclick: step(5) }, '+5')),
       el('button', { class: 'solid', onclick: () => {
         guesses = [{ id, name, stop: end, due: Date.parse(last.arrival ?? ''), guess: formGuess, friend }, ...guesses].slice(0, 50);
         keep();
         render();
-      } }, 'Lock in guess'));
+      } }, say('Lock in guess')));
   }
   return null;
 }
@@ -1008,33 +1131,33 @@ function formView(stops: Place[]): Child {
 function nearView(): Child[] {
   if (!me)
     return [
-      head("What's that train?", 'See which train is about to pass you.'),
+      head(say("What's that train?"), say('See which train is about to pass you.')),
       el('div', { class: 'body' },
-        el('button', { class: 'solid', onclick: locate }, 'Use my location'),
-        el('p', { class: 'note' }, 'Your exact location stays on this device. The map area around it is sent to the map and train services.')),
+        el('button', { class: 'solid', onclick: locate }, say('Use my location')),
+        el('p', { class: 'note' }, say('Your exact location stays on this device. The map area around it is sent to the map and train services.'))),
     ];
   const now = Date.now();
   const list = passing(trains, me, now);
   const best = list[0];
-  const when = (at: number) => (at - now < 30_000 ? 'now' : at - now < 90_000 ? 'in about 1 min' : `in about ${Math.round((at - now) / 60_000)} min`);
-  const away = (d: number) => (d < 1 ? `${Math.max(1, Math.round(d * 10)) * 100} m` : `${d < 10 ? d.toFixed(1) : Math.round(d)} km`);
+  const when = (at: number) => (at - now < 30_000 ? say('now') : say('in about {n} min', { n: Math.max(1, Math.round((at - now) / 60_000)) }));
+  const away = (d: number) => (d < 1 ? `${Math.max(1, Math.round(d * 10)) * 100} m` : `${(d < 10 ? Math.round(d * 10) / 10 : Math.round(d)).toLocaleString(LOCALE)} km`);
   const around = trains.map((t) => ({ t, d: km(me!, positionOf(t, now).at) })).filter((x) => x.d <= 25).sort((a, b) => a.d - b.d).slice(0, 10);
   return [
-    head(best ? `Probably ${best.train.name}` : 'Nothing passing soon', best ? `to ${stationName(best.train.to.name)}, about ${away(best.km)} away ${when(best.at)}` : 'No train is due within 1.5 km of you before its next stop.'),
+    head(best ? say('Probably {name}', { name: best.train.name }) : say('Nothing passing soon'), best ? say('to {place}, about {away} away {when}', { place: stationName(best.train.to.name), away: away(best.km), when: when(best.at) }) : say('No train is due within 1.5 km of you before its next stop.')),
     el('div', { class: 'body' },
       best && el('div', {}, trainRow(best.train)),
-      list.length > 1 && el('h2', {}, 'Passing after that'),
-      el('div', {}, ...list.slice(1, 6).map((p) => trainRow(p.train, `about ${away(p.km)} away ${when(p.at)}`))),
-      el('h2', {}, 'Near you'),
-      around.length ? el('div', {}, ...around.map(({ t, d }) => trainRow(t, `about ${away(d)} away now`))) : el('p', { class: 'note' }, 'No trains within 25 km right now.'),
-      el('p', { class: 'note' }, 'A best guess. Positions are estimated from stop times, so a train can pass a few minutes earlier or later.')),
+      list.length > 1 && el('h2', {}, say('Passing after that')),
+      el('div', {}, ...list.slice(1, 6).map((p) => trainRow(p.train, say('about {away} away {when}', { away: away(p.km), when: when(p.at) })))),
+      el('h2', {}, say('Near you')),
+      around.length ? el('div', {}, ...around.map(({ t, d }) => trainRow(t, say('about {away} away now', { away: away(d) })))) : el('p', { class: 'note' }, say('No trains within 25 km right now.')),
+      el('p', { class: 'note' }, say('A best guess. Positions are estimated from stop times, so a train can pass a few minutes earlier or later.'))),
   ];
 }
 
 // ---------------------------------------------------------------- connections
 
 const VERDICTS: Record<Verdict, [string, Status]> = {
-  safe: ['Safe', 'ontime'], tight: ['Tight', 'late'], missed: ['Missed', 'verylate'], cancelled: ['Cancelled', 'verylate'],
+  safe: [say('Safe'), 'ontime'], tight: [say('Tight'), 'late'], missed: [say('Missed'), 'verylate'], cancelled: [say('Cancelled'), 'verylate'],
 };
 
 function connectView(): Child[] {
@@ -1042,72 +1165,72 @@ function connectView(): Child[] {
   if (!v.a) {
     const quick = saved.map((s) => s.type === 'train' && trains.find((t) => t.name === s.name)).filter((t): t is Train => !!t);
     return [
-      head('Will you make it?', 'Check the time you have to change trains.'),
+      head(say('Will you make it?'), say('Check the time you have to change trains.')),
       el('div', { class: 'body' },
-        el('button', { class: 'solid', onclick: () => $('query').focus() }, 'Find your first train'),
-        el('p', { class: 'note' }, 'You can also tap it on the map.'),
-        quick.length > 0 && el('h2', {}, 'Your saved trains'),
+        el('button', { class: 'solid', onclick: () => $('query').focus() }, say('Find your first train')),
+        el('p', { class: 'note' }, say('You can also tap it on the map.')),
+        quick.length > 0 && el('h2', {}, say('Your saved trains')),
         el('div', {}, ...quick.map((t) => trainRow(t))),
-        links.length > 0 && el('h2', {}, 'Checked today'),
+        links.length > 0 && el('h2', {}, say('Checked today')),
         el('div', {}, ...links.map((l) => el('button', { class: 'row', onclick: () => open({ type: 'connect', a: l.a, stop: l.stop, b: l.b }) },
-          el('b', {}, `${l.a.name} to ${l.b.name}`), el('span', {}, `at ${l.stop.name}`), el('span', { class: 'badge unknown' }, 'Check'))))),
+          el('b', {}, say('{a} to {b}', { a: l.a.name, b: l.b.name })), el('span', {}, say('at {place}', { place: l.stop.name })), el('span', { class: 'badge unknown' }, say('Check')))))),
     ];
   }
   const { a, stop, b } = v;
-  const waiting = (title: string, sub: string) => [head(title, sub), el('div', { class: 'body' }, el('p', { class: 'now' }, detailError || 'Loading…'))];
-  if (!change) return waiting(a.name, stop ? `at ${stop.name}` : 'Where do you change?');
+  const waiting = (title: string, sub: string) => [head(title, sub), el('div', { class: 'body' }, el('p', { class: 'now' }, detailError || say('Loading…')))];
+  if (!change) return waiting(a.name, stop ? say('at {place}', { place: stop.name }) : say('Where do you change?'));
   const now = Date.now();
   if (!stop) {
     const ahead = change.a.filter((s, i) => i > 0 && !s.cancelled && s.stopId && Date.parse(s.arrival ?? '') > now);
     return [
-      head('Where do you change?', `From ${a.name}`),
+      head(say('Where do you change?'), say('From {name}', { name: a.name })),
       el('div', { class: 'body' },
         ...ahead.map((s) => el('button', { class: 'row', onclick: () => open({ type: 'connect', a, stop: { id: s.stopId!, name: stationName(s.name) } }) },
           el('b', {}, stationName(s.name)), el('span', {}, track(s)), el('span', { class: 'badge' }, time(s.arrival)))),
-        !ahead.length && el('p', { class: 'now' }, 'This train has no more stops today.')),
+        !ahead.length && el('p', { class: 'now' }, say('This train has no more stops today.'))),
     ];
   }
   const inAt = change.a[findStop(change.a, stop, stationName)];
   if (!b) {
-    if (!board) return waiting('Which train next?', `at ${stop.name}`);
+    if (!board) return waiting(say('Which train next?'), say('at {place}', { place: stop.name }));
     const rows = board.rows.filter((r) => r.tripId !== a.id && trainName(r.displayName) !== a.name);
     return [
-      head('Which train next?', `You reach ${stop.name} at ${time(inAt?.arrival)}`),
+      head(say('Which train next?'), say('You reach {place} at {time}', { place: stop.name, time: time(inAt?.arrival) })),
       el('div', { class: 'body' },
-        !rows.length && el('p', { class: 'now' }, 'No trains found after you arrive.'),
+        !rows.length && el('p', { class: 'now' }, say('No trains found after you arrive.')),
         ...rows.map((r, i) => boardRow(r, i, false, () => open({ type: 'connect', a, stop, b: { id: r.tripId, name: trainName(r.displayName) } })))),
     ];
   }
   const outAt = change.b && change.b[findStop(change.b, { ...stop, lat: inAt?.lat, lon: inAt?.lon }, stationName)];
-  if (!inAt?.arrival || !outAt?.departure) return waiting(`${a.name} to ${b.name}`, 'These two trains no longer meet here.');
+  if (!inAt?.arrival || !outAt?.departure) return waiting(say('{a} to {b}', { a: a.name, b: b.name }), say('These two trains no longer meet here.'));
   const { verdict, minutes } = connection(Date.parse(inAt.arrival), Date.parse(outAt.departure), !!(inAt.cancelled || outAt.cancelled));
   if (!links.some((l) => l.a.id === a.id && l.b.id === b.id)) {
     links = [{ a, stop, b, at: now }, ...links].slice(0, 8);
     keep();
   }
   const [word, tone] = VERDICTS[verdict];
-  const unsure = [stopDelay(inAt, 'arrival') === null && a.name, stopDelay(outAt, 'departure') === null && b.name].filter(Boolean).join(' or ');
+  const unsure = [stopDelay(inAt, 'arrival') === null && a.name, stopDelay(outAt, 'departure') === null && b.name].filter(Boolean).join(say(' or '));
   const side = (t: Ref, s: Place, which: 'arrival' | 'departure') =>
     el('button', { class: 'row timed', onclick: () => open({ type: 'train', id: t.id, name: t.name }) },
       el('span', { class: 'time' }, time(s[which])),
-      el('span', { class: 'place' }, el('b', {}, t.name), which === 'arrival' ? 'arrives' : 'leaves'),
+      el('span', { class: 'place' }, el('b', {}, t.name), which === 'arrival' ? say('arrives') : say('leaves')),
       badge(stopDelay(s, which), s.cancelled), el('small', {}, track(s)));
   return [
-    head(verdict === 'cancelled' ? 'Connection cancelled' : minutes < 0 ? `${-minutes} min too late` : `${minutes} min to change`, `at ${stop.name}`),
+    head(verdict === 'cancelled' ? say('Connection cancelled') : minutes < 0 ? say('{n} min too late', { n: -minutes }) : say('{n} min to change', { n: minutes }), say('at {place}', { place: stop.name })),
     el('div', { class: 'body' },
       detailError && el('p', { class: 'alert' }, detailError),
       el('p', { class: `verdict ${tone}` }, word),
       side(a, inAt, 'arrival'), side(b, outAt, 'departure'),
       el('div', { class: 'pair' },
-        el('button', { class: verdict === 'safe' ? 'soft' : 'solid', onclick: () => open({ type: 'connect', a, stop }) }, 'Other trains'),
-        el('button', { class: 'soft', onclick: () => share(`${a.name} to ${b.name}`, undefined, `${a.name} to ${b.name} at ${stop.name}: ${word.toLowerCase()}, ${minutes} min to change.`) }, 'Share')),
-      el('p', { class: 'note' }, `${unsure ? `No live data for ${unsure}, so this uses the timetable. ` : ''}Under ${TIGHT} minutes counts as tight. Large stations can take longer.`)),
+        el('button', { class: verdict === 'safe' ? 'soft' : 'solid', onclick: () => open({ type: 'connect', a, stop }) }, say('Other trains')),
+        el('button', { class: 'soft', onclick: () => share(say('{a} to {b}', { a: a.name, b: b.name }), undefined, say('{trains} at {place}: {word}, {n} min to change.', { trains: say('{a} to {b}', { a: a.name, b: b.name }), place: stop.name, word: word.toLowerCase(), n: minutes })) }, say('Share'))),
+      el('p', { class: 'note' }, `${unsure ? say('No live data for {names}, so this uses the timetable. ', { names: unsure }) : ''}${say('Under {n} minutes counts as tight. Large stations can take longer.', { n: TIGHT })}`)),
   ];
 }
 
 // ---------------------------------------------------------------- disruptions
 
-const LEVELS: Record<Level, [string, string]> = { heavy: ['Heavy', 'verylate'], some: ['Some', 'late'], fine: ['Normal', 'ontime'] };
+const LEVELS: Record<Level, [string, string]> = { heavy: [say('Heavy'), 'verylate'], some: [say('Some'), 'late'], fine: [say('Normal'), 'ontime'] };
 
 /** The highlighted mark: an exclamation point for trouble, a tick when all is well. */
 const mark = (level: Level) => {
@@ -1121,40 +1244,40 @@ function troubleView(): Child[] {
   const all = (pick: (r: HubReport) => StopTime[]) => once(reports.flatMap((r) => pick(r).map((row) => ({ row, hub: r.hub }))));
   const cancelled = all((r) => r.cancelled);
   const moved = all((r) => r.moved);
-  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const plural = (n: number, one: string, many: string) => say(n === 1 ? one : many, { n });
   const sum = late.length + cancelled.length;
   const worst = reports[0]?.level;
   const line = (row: StopTime, where: string, end: Child, extra?: Child) =>
     el('button', { class: 'row flagged', onclick: () => openTrain(row.tripId, trainName(row.displayName)) },
       el('b', {}, trainName(row.displayName)),
-      el('span', {}, `${time(row.place.scheduledDeparture)} from ${where} to ${stationName(row.headsign || row.tripTo?.name || '')}`),
+      el('span', {}, say('{time} from {a} to {b}', { time: time(row.place.scheduledDeparture), a: where, b: stationName(row.headsign || row.tripTo?.name || '') })),
       end, extra ? el('small', {}, extra) : null);
-  const more = (n: number) => n > 12 && el('p', { class: 'note' }, `And ${n - 12} more.`);
+  const more = (n: number) => n > 12 && el('p', { class: 'note' }, say('And {n} more.', { n: n - 12 }));
   const loading = !reports.length && !detailError;
   return [
-    head(sum ? plural(sum, 'disruption', 'disruptions') : loading || !national.length ? 'Disruptions' : 'Running smoothly',
-      [late.length && `${plural(late.length, 'long-distance train', 'long-distance trains')} 20 min late or more`, cancelled.length && `${cancelled.length} cancelled at big stations`].filter(Boolean).join(', ') || (loading ? 'Checking the big stations…' : 'No major problems found right now.')),
+    head(sum ? plural(sum, '{n} disruption', '{n} disruptions') : loading || !national.length ? say('Disruptions') : say('Running smoothly'),
+      [late.length && plural(late.length, '{n} long-distance train 20 min late or more', '{n} long-distance trains 20 min late or more'), cancelled.length && say('{n} cancelled at big stations', { n: cancelled.length })].filter(Boolean).join(', ') || (loading ? say('Checking the big stations…') : say('No major problems found right now.'))),
     el('div', { class: 'body' },
-      worst === 'heavy' && el('div', { class: 'banner' }, mark('heavy'), el('p', {}, el('b', {}, 'Heavy disruption: '), reports.filter((r) => r.level === 'heavy').map((r) => r.hub.name).join(', '))),
-      detailError && el('p', { class: 'alert' }, 'The big stations are not answering right now. Trying again soon.'),
-      reports.length > 0 && el('h2', {}, 'By region'),
+      worst === 'heavy' && el('div', { class: 'banner' }, mark('heavy'), el('p', {}, el('b', {}, say('Heavy disruption: ')), reports.filter((r) => r.level === 'heavy').map((r) => r.hub.name).join(', '))),
+      detailError && el('p', { class: 'alert' }, say('The big stations are not answering right now. Trying again soon.')),
+      reports.length > 0 && el('h2', {}, say('By region')),
       el('div', {}, ...reports.map((r) => {
-        const parts = [r.cancelled.length && `${r.cancelled.length} cancelled`, r.late.length && `${r.late.length} very late`, r.moved.length && plural(r.moved.length, 'platform change', 'platform changes')].filter(Boolean);
+        const parts = [r.cancelled.length && say('{n} cancelled', { n: r.cancelled.length }), r.late.length && say('{n} very late', { n: r.late.length }), r.moved.length && plural(r.moved.length, '{n} platform change', '{n} platform changes')].filter(Boolean);
         return el('button', { class: 'row region', onclick: () => open({ type: 'station', id: r.id, name: r.hub.name }) },
-          mark(r.level), el('b', {}, r.hub.region),
-          el('span', { class: 'what' }, `${r.hub.name}: ${parts.length ? parts.join(', ') : 'no problems'}`),
+          mark(r.level), el('b', {}, say(r.hub.region)),
+          el('span', { class: 'what' }, `${r.hub.name}: ${parts.length ? parts.join(', ') : say('no problems')}`),
           el('span', { class: `badge ${LEVELS[r.level][1]}` }, LEVELS[r.level][0]));
       })),
-      cancelled.length > 0 && el('h2', {}, 'Cancelled'),
+      cancelled.length > 0 && el('h2', {}, say('Cancelled')),
       el('div', {}, ...cancelled.slice(0, 12).map(({ row, hub }) => line(row, hub.name, badge(null, true)))),
       more(cancelled.length),
-      late.length > 0 && el('h2', {}, 'Very late now'),
+      late.length > 0 && el('h2', {}, say('Very late now')),
       el('div', {}, ...late.slice(0, 12).map((t) => trainRow(t))),
       more(late.length),
-      moved.length > 0 && el('h2', {}, 'Changed platforms'),
+      moved.length > 0 && el('h2', {}, say('Changed platforms')),
       el('div', {}, ...moved.slice(0, 12).map(({ row, hub }) => line(row, hub.name, el('span', { class: 'badge' }, time(row.place.departure)), track(row.place)))),
       more(moved.length),
-      reports.length > 0 && el('p', { class: 'note' }, `Checked ${clock.format(reportsAt)}, covering the next departures at ${reports.length} big stations.${reportsMissing ? ` ${plural(reportsMissing, 'station', 'stations')} did not answer.` : ''} Smaller stations are not included.`)),
+      reports.length > 0 && el('p', { class: 'note' }, `${say('Checked {time}, covering the next departures at {n} big stations.', { time: clock.format(reportsAt), n: reports.length })}${reportsMissing ? plural(reportsMissing, ' {n} station did not answer.', ' {n} stations did not answer.') : ''}${say(' Smaller stations are not included.')}`)),
   ];
 }
 
@@ -1162,35 +1285,35 @@ function troubleView(): Child[] {
 
 function logView(): Child[] {
   const sum = totals(log);
-  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'Europe/Berlin' });
-  const stat = (value: number, label: string) => el('div', {}, el('dd', {}, value.toLocaleString('en-GB')), el('dt', {}, label));
+  const day = new Intl.DateTimeFormat(LOCALE, { day: 'numeric', month: 'short', timeZone: 'Europe/Berlin' });
+  const stat = (value: number, label: string) => el('div', {}, el('dd', {}, value.toLocaleString(LOCALE)), el('dt', {}, label));
   const drop = (label: string, action: () => void) =>
     el('button', { class: 'drop', 'aria-label': label, onclick: () => { action(); keep(); render(); } }, icon('M7 7l10 10M17 7L7 17'));
   const done = guesses.filter((g) => typeof g.actual === 'number');
   const score = done.reduce((n, g) => n + points(g.guess, g.actual!), 0);
   const result = (g: Guess) => {
-    if (g.actual === undefined) return `You said ${g.guess} min. Result after ${clock.format(g.due)}.`;
-    if (g.actual === null) return `You said ${g.guess} min. There was no live data to check it.`;
+    if (g.actual === undefined) return say('You said {n} min. Result after {time}.', { n: g.guess, time: clock.format(g.due) });
+    if (g.actual === null) return say('You said {n} min. There was no live data to check it.', { n: g.guess });
     const mine = Math.abs(g.guess - g.actual);
     const theirs = g.friend === undefined ? null : Math.abs(g.friend - g.actual);
-    const beat = theirs === null ? '' : mine < theirs ? ' You beat your friend.' : mine > theirs ? ' Your friend was closer.' : ' A draw with your friend.';
-    return `You said ${g.guess} min, it was ${g.actual}.${beat}`;
+    const beat = theirs === null ? '' : mine < theirs ? say(' You beat your friend.') : mine > theirs ? say(' Your friend was closer.') : say(' A draw with your friend.');
+    return `${say('You said {n} min, it was {actual}.', { n: g.guess, actual: g.actual })}${beat}`;
   };
   return [
-    head('Logbook', log.length ? '' : 'Trips you have taken, kept on this device.'),
+    head(say('Logbook'), log.length ? '' : say('Trips you have taken, kept on this device.')),
     el('div', { class: 'body' },
-      log.length > 0 && el('dl', { class: 'stats' }, stat(sum.km, 'km travelled'), stat(sum.trips, sum.trips === 1 ? 'trip' : 'trips'), stat(sum.stations, 'stations'), stat(sum.lost, 'min lost to delays')),
-      !log.length && el('p', {}, 'Open the train you are on and choose Log to add your first trip.'),
+      log.length > 0 && el('dl', { class: 'stats' }, stat(sum.km, say('km travelled')), stat(sum.trips, sum.trips === 1 ? say('trip') : say('trips')), stat(sum.stations, say('stations')), stat(sum.lost, say('min lost to delays'))),
+      !log.length && el('p', {}, say('Open the train you are on and choose Log to add your first trip.')),
       el('ul', { class: 'entries' }, ...log.map((e) => el('li', {},
-        el('b', {}, `${e.from} to ${e.to}`),
+        el('b', {}, say('{a} to {b}', { a: e.from, b: e.to })),
         el('span', {}, `${e.name}, ${day.format(e.due)}, ${e.km} km`),
-        badge(e.delay), drop(`Remove ${e.from} to ${e.to}`, () => { log = log.filter((x) => x !== e); })))),
-      el('h2', {}, done.length ? `Delay guesses: ${score} points` : 'Delay guesses'),
-      !guesses.length && el('p', { class: 'note' }, 'Open a train and choose Guess to bet on its delay. Spot on is 10 points, within 2 minutes is 6, within 5 is 3.'),
+        badge(e.delay), drop(say('Remove {what}', { what: say('{a} to {b}', { a: e.from, b: e.to }) }), () => { log = log.filter((x) => x !== e); })))),
+      el('h2', {}, done.length ? say('Delay guesses: {n} points', { n: score }) : say('Delay guesses')),
+      !guesses.length && el('p', { class: 'note' }, say('Open a train and choose Guess to bet on its delay. Spot on is 10 points, within 2 minutes is 6, within 5 is 3.')),
       el('ul', { class: 'entries' }, ...guesses.map((g) => el('li', {},
-        el('b', {}, `${g.name} to ${g.stop}`), el('span', {}, result(g)),
-        el('span', { class: 'badge' }, typeof g.actual === 'number' ? `${points(g.guess, g.actual)} points` : ''),
-        drop(`Remove guess for ${g.name}`, () => { guesses = guesses.filter((x) => x !== g); }))))),
+        el('b', {}, say('{a} to {b}', { a: g.name, b: g.stop })), el('span', {}, result(g)),
+        el('span', { class: 'badge' }, typeof g.actual === 'number' ? say('{n} points', { n: points(g.guess, g.actual) }) : ''),
+        drop(say('Remove guess for {name}', { name: g.name }), () => { guesses = guesses.filter((x) => x !== g); }))))),
   ];
 }
 
@@ -1203,7 +1326,7 @@ function stopRow(s: Place, i: number, p: ReturnType<typeof progress>, count: num
   const delay = stopDelay(s, side);
   return el('li', { class: [passed && 'passed', isNext && 'next', s.cancelled && 'cancelled'].filter(Boolean).join(' ') },
     el('i'),
-    el('button', { onclick: () => openStation(s) }, el('span', { class: 'place' }, stationName(s.name)), el('small', {}, s.cancelled ? 'Stop cancelled' : track(s))),
+    el('button', { onclick: () => openStation(s) }, el('span', { class: 'place' }, stationName(s.name)), el('small', {}, s.cancelled ? say('Stop cancelled') : track(s))),
     el('div', { class: 'times' },
       el('span', { class: delay ? 'gone' : '' }, time(planned)),
       delay ? el('span', { class: `badge ${statusOf(delay)}` }, ` ${time(actual)}`) : null));
@@ -1212,7 +1335,7 @@ function stopRow(s: Place, i: number, p: ReturnType<typeof progress>, count: num
 function boardRow(r: StopTime, i: number, arriving: boolean, action: () => void): HTMLElement {
   const s = r.place;
   const off = r.cancelled || r.tripCancelled;
-  const where = arriving ? `from ${stationName(r.tripFrom?.name ?? '')}` : stationName(r.headsign || r.tripTo?.name || '');
+  const where = arriving ? say('from {place}', { place: stationName(r.tripFrom?.name ?? '') }) : stationName(r.headsign || r.tripTo?.name || '');
   return el('button', { class: 'row timed', onclick: action },
     el('span', { class: `time${off ? ' gone' : ''}` }, flaps(`time${i}`, time(arriving ? s.scheduledArrival : s.scheduledDeparture), i * 90)),
     el('span', { class: 'place' }, el('b', {}, where), ` ${trainName(r.displayName)}`),
@@ -1224,24 +1347,63 @@ function stationView(name: string): Child[] {
   const tab = (label: string, on: boolean) =>
     el('button', { 'aria-pressed': arrivals === on, onclick: () => { if (arrivals === on) return; arrivals = on; board = null; render(true); void loadDetail(); } }, label);
   const rows = board?.rows ?? [];
+  const current = view as Extract<View, { type: 'station' }>;
+  const home = mine?.id === current.id;
   return [
     head(name, ''),
-    el('div', { class: 'tabs' }, tab('Departures', false), tab('Arrivals', true), el('button', { onclick: () => share(name) }, icon('M12 15V4M8 7.5L12 3.5l4 4M5 12v7h14v-7'), 'Share')),
+    el('div', { class: 'tabs' }, tab(say('Departures'), false), tab(say('Arrivals'), true), el('button', { onclick: () => share(name) }, icon('M12 15V4M8 7.5L12 3.5l4 4M5 12v7h14v-7'), say('Share'))),
     el('div', { class: 'body' },
-      detailError && el('p', { class: 'now' }, detailError),
-      !board && !detailError && el('p', { class: 'now' }, 'Loading trains…'),
-      board && !rows.length && el('p', { class: 'now' }, 'No trains found for the next few hours.'),
+      detailError && el('p', { class: board ? 'alert' : 'now' }, detailError),
+      el('button', { class: 'pin', 'aria-pressed': home, onclick: () => setMine(home ? null : { id: current.id, name }) }, icon(HOUSE), el('b', {}, home ? say('My station') : say('Make this my station'))),
+      !board && !detailError && el('p', { class: 'now' }, say('Loading trains…')),
+      board && !rows.length && el('p', { class: 'now' }, say('No trains found for the next few hours.')),
       ...rows.map((r, i) => boardRow(r, i, board!.arrivals, () => openTrain(r.tripId, trainName(r.displayName))))),
   ];
 }
 
 function aboutView(): Child[] {
   const link = (href: string, text: string) => el('a', { href, target: '_blank', rel: 'noopener' }, text);
+  const choice = (value: Power, label: string) => el('button', { 'aria-pressed': power === value, onclick: () => {
+    power = value;
+    store('power', value);
+    setLight(value === 'light');
+    render();
+  } }, label);
+  const settings = [
+    el('h2', {}, say('Drawing')),
+    el('div', { class: 'filters', role: 'group', 'aria-label': say('Drawing') }, choice('auto', say('Automatic')), choice('full', say('Full')), choice('light', say('Light'))),
+    el('p', { class: 'note' }, say('Light drawing saves battery. Automatic switches to it when the map stutters.')),
+    el('button', { class: 'link', onclick: () => { open({ type: 'home' }); showTip(0); } }, say('Show the tips again')),
+  ];
+  if (LANG === 'de') return [
+    head('Über die App', ''),
+    el('div', { class: 'body' },
+      el('p', {}, APP_NAME + ' zeigt Personenzüge in Deutschland, von der DB und anderen Bahnen. Es ist ein unabhängiges Projekt und hat nichts mit der Deutschen Bahn zu tun.'),
+      el('p', { class: 'credit' }, 'Erstellt von ', el('b', {}, CREATED_BY)),
+      ...settings,
+      el('h2', {}, 'So liest du die Karte'),
+      el('p', {}, 'Jeder Zug liegt auf seinem Gleis, mit der Spitze voran. ',
+        el('b', { class: 'ontime' }, 'Grün'), ' heißt bis zu 5 Minuten Verspätung, ',
+        el('b', { class: 'late' }, 'Orange'), ' 6 bis 19 und ',
+        el('b', { class: 'verylate' }, 'Rot'), ' 20 oder mehr. ',
+        el('b', { class: 'unknown' }, 'Grau'), ' hat keine Live-Daten.'),
+      el('p', { class: 'note' }, 'Positionen sind aus den neuesten Haltezeiten geschätzt, nicht per GPS. Prüfe deine Reise vor der Abfahrt beim Bahnunternehmen.'),
+      el('h2', {}, 'Daten'),
+      el('p', {}, 'Fahrpläne und Live-Zeiten kommen von ', link('https://transitous.org/', 'Transitous'), ', einem Dienst von Freiwilligen. Hier stehen seine ',
+        link('https://transitous.org/sources/', 'Datenquellen und Lizenzen'), '. Die Karte ist von ', link('https://openfreemap.org/', 'OpenFreeMap'), ' mit ',
+        link('https://www.openstreetmap.org/copyright', '© OpenStreetMap-Mitwirkenden'), '. Andere Kartentypen nutzen ', link('https://s2maps.eu', 'Sentinel-2 cloudless'), ' von EOX, ', link('https://www.openrailwaymap.org/', 'OpenRailwayMap'), ' und ', link('https://mapterhorn.com/', 'Mapterhorn'), '. Der Umriss des Landes ist von Natural Earth. ', link('./licences.txt', 'Software-Lizenzen'), '.'),
+      el('p', {}, 'Die Pünktlichkeitswerte gelten für Fernzüge. Sie stammen aus dem ', link('https://huggingface.co/datasets/piebro/deutsche-bahn-data', 'Deutsche-Bahn-Datenarchiv'), ', das auf den offenen Fahrplandaten der DB beruht (', link('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0'), ', Deutsche Bahn), und sind hier zusammengefasst. Ein Zug ohne gemeldete Verspätung zählt als pünktlich.'),
+      el('p', {}, 'Wenn dir die App hilft, kannst du ', link('https://transitous.org/', 'Transitous unterstützen'), '.'),
+      REPO && el('p', {}, 'Hier findest du den ', link(REPO, 'Quellcode'), ' und kannst ', link(`${REPO}/issues`, 'ein Problem melden oder Kontakt aufnehmen'), '.'),
+      el('h2', {}, 'Datenschutz'),
+      el('p', {}, 'Es gibt keine Konten, keine Cookies und kein Tracking. Logbuch, Tipps, dein Bahnhof, gemerkte Züge und die letzten Zugdaten bleiben auf diesem Gerät. Auch dein genauer Standort bleibt hier, aber der Kartenausschnitt, den du ansiehst, geht an die Karten- und Zugdienste.')),
+  ];
   return [
     head('About', ''),
     el('div', { class: 'body' },
       el('p', {}, APP_NAME + ' shows passenger trains in Germany from DB and other operators. It is an independent project and has no connection to Deutsche Bahn.'),
       el('p', { class: 'credit' }, 'Created by ', el('b', {}, CREATED_BY)),
+      ...settings,
       el('h2', {}, 'How to read the map'),
       el('p', {}, 'Each train is drawn on its track, front first. ',
         el('b', { class: 'ontime' }, 'Green'), ' is up to 5 minutes late. ',
@@ -1257,7 +1419,7 @@ function aboutView(): Child[] {
       el('p', {}, 'If you find this useful, consider ', link('https://transitous.org/', 'supporting Transitous'), '.'),
       REPO && el('p', {}, 'See the ', link(REPO, 'source code'), ' or ', link(`${REPO}/issues`, 'report a problem or get in touch'), '.'),
       el('h2', {}, 'Privacy'),
-      el('p', {}, 'There are no accounts, cookies or tracking. Your logbook, guesses and saved trains stay on this device. Your exact location stays on this device, but the map area you look at is sent to the map and train services.')),
+      el('p', {}, 'There are no accounts, cookies or tracking. Your logbook, guesses, station, saved trains and the last train data stay on this device. Your exact location stays on this device, but the map area you look at is sent to the map and train services.')),
   ];
 }
 
@@ -1285,7 +1447,7 @@ function render(top = false) {
   }
   placeMarker();
   drawTabs();
-  document.title = view.type === 'train' || view.type === 'station' ? `${view.name} | ${APP_NAME}` : `${APP_NAME}: live trains in Germany`;
+  document.title = view.type === 'train' || view.type === 'station' ? `${view.name} | ${APP_NAME}` : say('{app}: live trains in Germany', { app: APP_NAME });
 }
 
 async function share(name: string, hash = location.hash, text?: string) {
@@ -1294,10 +1456,10 @@ async function share(name: string, hash = location.hash, text?: string) {
     if (navigator.share) await navigator.share({ title: name, text, url });
     else {
       await navigator.clipboard.writeText(text ? `${text} ${url}` : url);
-      toast('Link copied');
+      toast(say('Link copied'));
     }
   } catch (error) {
-    if ((error as Error).name !== 'AbortError') toast('Could not share. Copy the link from the address bar.');
+    if ((error as Error).name !== 'AbortError') toast(say('Could not share. Copy the link from the address bar.'));
   }
 }
 
@@ -1318,7 +1480,7 @@ function showResults(text: string, stations: Match[] | null, failed = false) {
   const key = (s: string) => s.toLowerCase().replace(/\s/g, '');
   const wanted = key(text);
   if (wanted.length < 2) { box.hidden = true; return; }
-  const found = trains.filter((t) => key(t.name).includes(wanted))
+  const found = (choosing ? [] : trains).filter((t) => key(t.name).includes(wanted))
     .sort((a, b) => key(a.name).length - key(b.name).length).slice(0, 5);
   const pick = (action: () => void) => () => { box.hidden = true; $<HTMLInputElement>('query').blur(); $<HTMLInputElement>('query').value = ''; action(); };
   const seen = new Set<string>();
@@ -1330,9 +1492,15 @@ function showResults(text: string, stations: Match[] | null, failed = false) {
   }).slice(0, 6);
   const none = !found.length && !places.length;
   box.replaceChildren(
-    ...found.map((t) => el('button', { type: 'button', class: 'row', onclick: pick(() => openTrain(t.id, t.name)) }, el('b', {}, t.name), el('span', {}, `to ${stationName(t.to.name)}`), badge(t.delay))),
-    ...places.map((m) => el('button', { type: 'button', class: 'row', onclick: pick(() => open({ type: 'station', id: m.id, name: stationLabel(m) })) }, el('b', {}, stationLabel(m)))),
-    ...(none ? [el('p', { class: 'row note' }, failed ? 'Station search is not working right now.' : stations ? 'Nothing found. Regional trains appear in search once you zoom in on their area.' : 'Searching…')] : []),
+    ...found.map((t) => el('button', { type: 'button', class: 'row', onclick: pick(() => openTrain(t.id, t.name)) }, el('b', {}, t.name), el('span', {}, say('to {place}', { place: stationName(t.to.name) })), badge(t.delay))),
+    ...places.map((m) => el('button', { type: 'button', class: 'row', onclick: pick(() => {
+      const station = { id: m.id, name: stationLabel(m) };
+      if (!choosing) return open({ type: 'station', ...station });
+      choosing = false;
+      if (view.type !== 'home') open({ type: 'home' });
+      setMine(station);
+    }) }, el('b', {}, stationLabel(m)))),
+    ...(none ? [el('p', { class: 'row note' }, failed ? say('Station search is not working right now.') : stations ? say('Nothing found. Regional trains appear in search once you zoom in on their area.') : say('Searching…'))] : []),
   );
   box.hidden = false;
 }
@@ -1354,38 +1522,40 @@ $('query').addEventListener('input', () => {
     }
   }, 450);
 });
+$('query').addEventListener('blur', () => { $<HTMLInputElement>('query').placeholder = say('Train or station'); window.setTimeout(() => { if ($('results').hidden && document.activeElement !== $('query')) choosing = false; }, 300); });
 $('search').addEventListener('submit', (event) => {
   event.preventDefault();
   $('results').querySelector<HTMLButtonElement>('button')?.click();
 });
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') { closeMaps(); $('results').hidden = true; stopRide(); }
+  if (event.key === 'Escape') { closeMaps(); hidePick(); $('results').hidden = true; stopRide(); }
   if (event.key === '/' && document.activeElement !== $('query')) { event.preventDefault(); $('query').focus(); }
 });
 document.addEventListener('pointerdown', (event) => {
   if (!$('top').contains(event.target as Node)) $('results').hidden = true;
+  if (!$('pick').contains(event.target as Node)) hidePick();
   if (!$('maps').contains(event.target as Node) && !$('tools').contains(event.target as Node)) closeMaps();
 });
 
 // ---------------------------------------------------------------- controls
 
 function filterRow(): HTMLElement {
-  const names: [Kind, string][] = [['long', 'ICE / IC'], ['regional', 'Regional'], ['suburban', 'S-Bahn']];
-  return el('div', { class: 'filters', role: 'group', 'aria-label': 'Show trains' }, ...names.map(([kind, label]) =>
+  const names: [Kind, string][] = [['long', say('ICE / IC')], ['regional', say('Regional')], ['suburban', say('S-Bahn')]];
+  return el('div', { class: 'filters', role: 'group', 'aria-label': say('Show trains') }, ...names.map(([kind, label]) =>
     el('button', { 'aria-pressed': shown[kind], onclick: () => {
       shown[kind] = !shown[kind];
       drawStations(); draw(); render();
       const needed = { long: 0, regional: 7, suburban: 8.5 }[kind];
-      if (shown[kind] && map.gl.getZoom() < needed) toast(`Zoom in to see ${label === 'S-Bahn' ? label : 'regional trains'}.`);
+      if (shown[kind] && map.gl.getZoom() < needed) toast(say(kind === 'suburban' ? 'Zoom in to see S-Bahn.' : 'Zoom in to see regional trains.'));
     } }, label)));
 }
 
 const TABS: [View & { type: 'home' | 'near' | 'trouble' | 'connect' | 'log' }, string, string][] = [
-  [{ type: 'home' }, 'Live', 'M12 3.200c4 0 6.300 3.300 6.800 8.300l.5 4.600a2.500 2.500 0 0 1-2.500 2.700H7.200a2.500 2.500 0 0 1-2.500-2.700l.5-4.600C5.700 6.500 8 3.200 12 3.200zM8.300 11.200c.4-3 1.700-4.700 3.700-4.700s3.300 1.700 3.700 4.700c-2.300.8-5.100.8-7.400 0zM7.800 15.400h1.700M14.500 15.400h1.700M8 21.200h8'],
-  [{ type: 'near' }, 'Nearby', 'M12 21s-6.500-5.700-6.500-11a6.500 6.500 0 0 1 13 0c0 5.300-6.500 11-6.500 11zM12 7.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z'],
-  [{ type: 'trouble' }, 'Disruptions', 'M12 4.200l8.300 14.600a.8.8 0 0 1-.7 1.200H4.400a.8.8 0 0 1-.7-1.200zM12 10v4.200M12 16.900v.1'],
-  [{ type: 'connect' }, 'Connect', 'M4 7h9a4 4 0 0 1 4 4v6M13.500 13.500L17 17l3.500-3.500'],
-  [{ type: 'log' }, 'Logbook', 'M6 4h12v16l-6-3.500L6 20zM9.500 9h5'],
+  [{ type: 'home' }, say('Live'), 'M12 3.200c4 0 6.300 3.300 6.800 8.300l.5 4.600a2.500 2.500 0 0 1-2.500 2.700H7.200a2.500 2.500 0 0 1-2.500-2.700l.5-4.600C5.700 6.500 8 3.200 12 3.200zM8.300 11.200c.4-3 1.700-4.700 3.700-4.700s3.300 1.700 3.700 4.700c-2.300.8-5.100.8-7.400 0zM7.800 15.400h1.700M14.500 15.400h1.700M8 21.200h8'],
+  [{ type: 'near' }, say('Nearby'), 'M12 21s-6.500-5.700-6.500-11a6.500 6.500 0 0 1 13 0c0 5.300-6.500 11-6.500 11zM12 7.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z'],
+  [{ type: 'trouble' }, say('Disruptions'), 'M12 4.200l8.300 14.600a.8.8 0 0 1-.7 1.200H4.400a.8.8 0 0 1-.7-1.200zM12 10v4.200M12 16.900v.1'],
+  [{ type: 'connect' }, say('Connect'), 'M4 7h9a4 4 0 0 1 4 4v6M13.500 13.500L17 17l3.500-3.500'],
+  [{ type: 'log' }, say('Logbook'), 'M6 4h12v16l-6-3.500L6 20zM9.500 9h5'],
 ];
 
 function drawTabs() {
@@ -1399,7 +1569,7 @@ function drawTabs() {
   if (count && !flag) tab.append((flag = el('i', { class: 'flag', 'aria-hidden': 'true' })));
   if (flag && !count) flag.remove();
   else if (flag) flag.textContent = count > 99 ? '99+' : String(count);
-  tab.setAttribute('aria-label', count ? `Disruptions, ${count} now` : 'Disruptions');
+  tab.setAttribute('aria-label', count ? say('Disruptions, {n} now', { n: count }) : say('Disruptions'));
   for (const tab of $('tabs').children) tab.setAttribute('aria-current', String((tab as HTMLElement).dataset.tab === here));
 }
 
@@ -1430,12 +1600,13 @@ function toggleDepth() {
   store('depth', deep ? 'on' : 'off');
   depthButton.setAttribute('aria-pressed', String(deep));
   map.setDepth(deep);
-  const turn = matchMedia('(hover: hover)').matches ? 'Right-click and drag to turn the map.' : 'Turn and tilt the map with two fingers.';
-  if (deep) toast(map.gl.getZoom() < 9 ? `Zoom in for hills and buildings. ${turn}` : turn);
+  if (deep) guideDone(1);
+  const turn = matchMedia('(hover: hover)').matches ? say('Right-click and drag to turn the map.') : say('Turn and tilt the map with two fingers.');
+  if (deep) toast(map.gl.getZoom() < 9 ? `${say('Zoom in for hills and buildings.')} ${turn}` : turn);
 }
-const depthButton = el('button', { class: 'depth', 'aria-label': '3D map', title: '3D map', 'aria-pressed': deep, onclick: toggleDepth }, '3D');
+const depthButton = el('button', { class: 'depth', 'aria-label': say('3D map'), title: say('3D map'), 'aria-pressed': deep, onclick: toggleDepth }, '3D');
 
-const MAP_NAMES: Record<MapKind, string> = { simple: 'Simple', satellite: 'Satellite', railway: 'Railway', terrain: 'Terrain', streets: 'Streets' };
+const MAP_NAMES: Record<MapKind, string> = { simple: say('Simple'), satellite: say('Satellite'), railway: say('Railway'), terrain: say('Terrain'), streets: say('Streets') };
 
 function closeMaps() {
   if ($('maps').hidden) return;
@@ -1446,14 +1617,14 @@ function closeMaps() {
 /** The map type menu. Each choice shows a small picture of itself. */
 function toggleMaps() {
   if (!$('maps').hidden) return closeMaps();
-  $('maps').replaceChildren(el('h2', {}, 'Map type'), el('div', { role: 'radiogroup', 'aria-label': 'Map type' }, ...MAPS.map((kind) =>
+  $('maps').replaceChildren(el('h2', {}, say('Map type')), el('div', { role: 'radiogroup', 'aria-label': say('Map type') }, ...MAPS.map((kind) =>
     el('button', { role: 'radio', 'aria-checked': kind === mapKind, onclick: () => {
       mapKind = kind;
       store('map', kind);
       document.documentElement.dataset.map = kind;
       closeMaps();
       void map.setLook(theme, kind);
-      if (kind === 'terrain' && map.gl.getZoom() < 7) toast('Zoom in on the hills to see them best.');
+      if (kind === 'terrain' && map.gl.getZoom() < 7) toast(say('Zoom in on the hills to see them best.'));
     } }, el('i', { class: `thumb ${kind}`, 'aria-hidden': 'true' }), MAP_NAMES[kind]))));
   $('maps').hidden = false;
   $('tools').querySelector('[aria-haspopup]')?.setAttribute('aria-expanded', 'true');
@@ -1461,7 +1632,7 @@ function toggleMaps() {
 }
 
 function locate() {
-  if (!navigator.geolocation) return toast('This browser cannot share your location.');
+  if (!navigator.geolocation) return toast(say('This browser cannot share your location.'));
   navigator.geolocation.getCurrentPosition(
     ({ coords }) => {
       me = [coords.longitude, coords.latitude];
@@ -1469,32 +1640,33 @@ function locate() {
       applyTheme();
       openNear();
     },
-    () => toast('Location is off. Allow it in your browser to see trains near you.'),
+    () => toast(say('Location is off. Allow it in your browser to see trains near you.')),
     { timeout: 10000, maximumAge: 60000 },
   );
 }
 
 $('tools').append(
-  tool('Map type', 'M12 3.500l9 5-9 5-9-5zM3.500 12.500l8.500 4.700 8.500-4.700M3.500 16.500l8.500 4.700 8.500-4.700', toggleMaps),
+  tool(say('Map type'), 'M12 3.500l9 5-9 5-9-5zM3.500 12.500l8.500 4.700 8.500-4.700M3.500 16.500l8.500 4.700 8.500-4.700', toggleMaps),
   depthButton,
-  tool('Trains near me', 'M12 2v4M12 18v4M2 12h4M18 12h4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z', locate),
-  tool('Show all of Germany', 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', () => { follow = false; if (view.type === 'train') render(); showGermany(); }),
+  tool(say('Trains near me'), 'M12 2v4M12 18v4M2 12h4M18 12h4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z', locate),
+  tool(say('Show all of Germany'), 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', () => { follow = false; if (view.type === 'train') render(); showGermany(); }),
 );
 $('menu').append(
-  tool('Switch day and night', '', () => {
+  el('button', { class: 'lang', lang: LANG === 'de' ? 'en' : 'de', 'aria-label': LANG === 'de' ? 'Switch to English' : 'Auf Deutsch umstellen', title: LANG === 'de' ? 'English' : 'Deutsch', onclick: () => setLang(LANG === 'de' ? 'en' : 'de') }, LANG === 'de' ? 'EN' : 'DE'),
+  tool(say('Switch day and night'), '', () => {
     mode = mode === 'auto' ? (theme === 'dark' ? 'light' : 'dark') : mode === themeNowAuto() ? 'auto' : themeNowAuto();
     store('theme', mode);
-    toast(mode === 'auto' ? 'Day and night follow the sun.' : mode === 'dark' ? 'Always night.' : 'Always day.');
+    toast(mode === 'auto' ? say('Day and night follow the sun.') : mode === 'dark' ? say('Always night.') : say('Always day.'));
     applyTheme();
   }),
-  tool('About', 'M12 11v6M12 7h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', () => open({ type: 'about' })),
+  tool(say('About'), 'M12 11v6M12 7h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', () => open({ type: 'about' })),
 );
 
 const themeNowAuto = (): Theme => (isDay(me ?? [10.4, 51.2], Date.now()) ? 'light' : 'dark');
 
 function applyTheme() {
   const wanted = themeNow();
-  $('menu').firstElementChild?.replaceChildren(icon(mode === 'auto' ? 'M12 4a8 8 0 1 0 0 16zM12 4a8 8 0 0 1 0 16' : mode === 'dark' ? 'M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500z' : 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.500v2M12 19.500v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M5.300 18.700l1.400-1.400M17.300 6.700l1.400-1.400'));
+  $('menu').children[1]?.replaceChildren(icon(mode === 'auto' ? 'M12 4a8 8 0 1 0 0 16zM12 4a8 8 0 0 1 0 16' : mode === 'dark' ? 'M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500z' : 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.500v2M12 19.500v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M5.300 18.700l1.400-1.400M17.300 6.700l1.400-1.400'));
   if (wanted === theme) return;
   theme = wanted;
   document.documentElement.dataset.theme = theme;
@@ -1516,7 +1688,58 @@ $('brand').addEventListener('click', (event) => { event.preventDefault(); open({
 // Map buttons and credits sit on top of the panel, so they follow its height as it moves.
 new ResizeObserver(() => document.documentElement.style.setProperty('--sheet', `${$('sheet').offsetHeight}px`)).observe($('sheet'));
 
+// ---------------------------------------------------------------- which one?
+
+function hidePick() { $('pick').hidden = true; }
+
+/** Where trains or stations sit on top of each other, a tap asks which one is meant. */
+function showPick(list: Train[], station: { id: string; name: string } | undefined, at: { x: number; y: number }) {
+  const box = $('pick');
+  const go = (action: () => void) => () => { hidePick(); action(); };
+  box.replaceChildren(el('h2', {}, station ? say('Which one?') : say('Which train?')),
+    ...list.map((t) => el('button', { class: 'row', onclick: go(() => openTrain(t.id, t.name)) }, el('b', {}, t.name), el('span', {}, say('to {place}', { place: stationName(t.to.name) })), badge(t.delay))),
+    ...(station ? [el('button', { class: 'row', onclick: go(() => open({ type: 'station', ...station })) }, el('b', {}, station.name), el('span', {}, say('Station')))] : []));
+  box.hidden = false;
+  const left = innerWidth >= 800 && !ride ? 452 : 12;
+  const floor = innerWidth >= 800 ? innerHeight - 12 : $('sheet').getBoundingClientRect().top - 8;
+  box.style.left = `${Math.max(left, Math.min(at.x - box.offsetWidth / 2, innerWidth - box.offsetWidth - 12))}px`;
+  box.style.top = `${Math.max(12, Math.min(at.y + 18, floor - box.offsetHeight))}px`;
+  if (matchMedia('(hover: hover)').matches) box.querySelector('button')?.focus();
+}
+
+// ---------------------------------------------------------------- first visit
+
+const TIPS: [string, string][] = [
+  [say('Tap a train'), say('See where it stops, how late it is and how punctual it usually is.')],
+  [say('Switch to 3D'), say('Hills, buildings and solid trains. Turn the map to look around.')],
+  [say('Ride along'), say('Open any train and press Ride along to travel beside it.')],
+];
+let tip = -1;
+function showTip(index: number) {
+  tip = index < TIPS.length ? index : -1;
+  const box = $('guide');
+  box.hidden = tip < 0;
+  depthButton.classList.toggle('hint', tip === 1);
+  if (tip < 0) return void store('guide', 'done');
+  const last = tip === TIPS.length - 1;
+  box.replaceChildren(
+    el('div', {}, el('b', {}, TIPS[tip][0]), el('span', { class: 'count' }, say('{n} of {all}', { n: tip + 1, all: TIPS.length }))),
+    el('p', {}, TIPS[tip][1]),
+    el('div', {}, last ? el('span') : el('button', { onclick: () => showTip(TIPS.length) }, say('Skip')), el('button', { class: 'go', onclick: () => showTip(tip + 1) }, last ? say('Done') : say('Next'))));
+}
+/** Doing what a tip suggests moves on to the next one. */
+function guideDone(index: number) { if (tip === index) showTip(index + 1); }
+
 // ---------------------------------------------------------------- start
+
+document.documentElement.lang = LANG;
+document.querySelector('meta[name=description]')?.setAttribute('content', say('See trains moving across Germany, how late they are, where they stop and what leaves your station next.'));
+$('brand').setAttribute('aria-label', say('{app}, back to the start', { app: APP_NAME }));
+$('query').setAttribute('placeholder', say('Train or station'));
+$('query').setAttribute('aria-label', say('Search for a train or station'));
+$('tabs').setAttribute('aria-label', say('Sections'));
+$('guide').setAttribute('aria-label', say('Tips'));
+if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('./sw.js').catch(() => { /* works without it */ });
 
 tintBrowser();
 
@@ -1524,6 +1747,7 @@ tintBrowser();
 map = await TrainMap.create(theme, mapKind, { center: innerWidth < 800 ? [10.4, 49.6] : [7.4, 51.2], zoom: innerWidth < 800 ? 4.7 : 5.6 });
 render();
 if (deep) map.setDepth(true);
+if (light) map.setLight(true);
 
 map.gl.on('style.load', () => { drawStations(); draw(); });
 map.gl.on('moveend', moved);
@@ -1538,12 +1762,13 @@ map.gl.on('dragstart', () => {
   if (follow) { follow = false; render(); }
 });
 map.gl.on('click', (event) => {
-  const hit = map.hit(event.point);
-  if (hit?.train) {
-    const train = trains.find((t) => t.id === hit.train);
-    if (train && train.id !== selected()) openTrain(train.id, train.name);
-  } else if (hit?.station) open({ type: 'station', ...hit.station });
+  const found = map.hits(event.point);
+  const list = found.trains.map((id) => trains.find((t) => t.id === id)).filter((t): t is Train => !!t);
+  if (list.length + (found.station ? 1 : 0) > 1) return showPick(list, found.station, event.point);
+  if (list[0] && list[0].id !== selected()) openTrain(list[0].id, list[0].name);
+  else if (found.station) open({ type: 'station', ...found.station });
 });
+map.gl.on('movestart', (event) => { if ((event as { originalEvent?: Event }).originalEvent) hidePick(); });
 map.gl.on('mousemove', (event) => {
   const hit = map.hit(event.point);
   map.gl.getCanvas().style.cursor = hit ? 'pointer' : '';
@@ -1552,7 +1777,7 @@ map.gl.on('mousemove', (event) => {
   peek.hidden = !hit || !matchMedia('(hover: hover)').matches;
   if (peek.hidden) return;
   peek.replaceChildren(...(train
-    ? [el('b', {}, train.name), el('span', {}, `Next stop ${stationName(train.to.name)}`), badge(train.delay)]
+    ? [el('b', {}, train.name), el('span', {}, say('Next stop {place}', { place: stationName(train.to.name) })), badge(train.delay)]
     : [el('b', {}, hit!.station?.name ?? '')]));
   peek.style.left = `${Math.min(event.point.x + 16, innerWidth - 250)}px`;
   peek.style.top = `${Math.min(event.point.y + 16, innerHeight - 90)}px`;
@@ -1590,22 +1815,39 @@ $('sheet').addEventListener('pointerup', release);
 $('sheet').addEventListener('pointercancel', release);
 
 addEventListener('popstate', () => open(fromHash(), false));
-addEventListener('resize', () => render());
+addEventListener('resize', () => { hidePick(); render(); });
+addEventListener('online', () => { drawStale(); void loadTrains(); void loadDetail(); void loadMine(); });
+addEventListener('offline', drawStale);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   if (Date.now() - updated > REFRESH) void loadTrains();
   void loadDetail();
+  void loadMine();
 });
 
+drawStale();
+void loadLast();
 void loadTrains();
 const start = fromHash();
 if (start.type !== 'home') open(start, false);
+else {
+  void loadMine();
+  if (store('guide') !== 'done') showTip(0);
+}
 
-// Smooth movement close up, once a second when a pixel is worth a kilometre.
+// Trains are redrawn each time a fast one has moved half a pixel: every frame close up, once a second from afar.
+function pace(): number {
+  const metres = 49_000 / 2 ** map.gl.getZoom();
+  return Math.min(1000, Math.max(light ? 100 : 0, (metres / 2 / 60) * 1000));
+}
+/** While riding, the camera's own loop draws the trains. */
+const busyRiding = () => !!ride?.frame;
 (function loop() {
-  if (!document.hidden) draw();
-  const zoom = map.gl.getZoom();
-  window.setTimeout(loop, ride ? 66 : zoom >= 12 ? 100 : zoom >= 10 ? 250 : 1000);
+  if (!document.hidden && !busyRiding()) draw(false);
+  const wait = pace();
+  if (wait > 40) return void window.setTimeout(loop, wait);
+  if (!busyRiding()) watchPace();
+  requestAnimationFrame(loop);
 })();
 setInterval(() => {
   // A train that has reached its stop moves on to its next stretch without waiting for new data.
@@ -1614,6 +1856,7 @@ setInterval(() => {
 }, 5000);
 setInterval(() => {
   applyTheme();
+  void loadMine();
   if (view.type !== 'home' && view.type !== 'about' && view.type !== 'near') void loadDetail();
 }, REFRESH);
 setInterval(() => { if (view.type === 'near' && me && !document.hidden) render(); }, 10_000);
