@@ -6,7 +6,12 @@ Zugblick is independent and has no connection to Deutsche Bahn. The idea comes f
 
 ## What you can do
 
-- **Ride along** behind a train in 3D. Tap the map or press Escape to leave.
+- **Ride along** behind a train in 3D, with the towns and water you pass. Tap the map or press Escape to leave.
+- **Share your arrival.** Friends open the link and see when you reach your stop, kept up to date.
+- **Check a connection.** Pick two trains and see if the change is safe, tight or missed.
+- **What's that train?** Uses your location to say which train is about to pass.
+- **Logbook and guesses.** Collect trips, and guess delays against friends. Kept on your device only.
+- **Day and night** follow the sun, or fix one with the button at the top.
 - **Drag the train** on the route slider to see where it will be later.
 - **Tap a delay group** to hide or show those trains.
 - **Save** stations and long-distance trains with the star. They stay in your browser.
@@ -58,13 +63,14 @@ They can stop serving any app at any time. The app loads trains once a minute, o
 | `src/api.ts` | The four Transitous requests |
 | `src/map.ts` | Map colours and how trains are drawn |
 | `src/main.ts` | Panel, search, buttons and refresh |
-| `src/train.ts` | The name drawn as a train |
+| `src/extras.ts` | Connections, passing trains, logbook, guesses, sunrise |
+| `src/train.ts` | The logo |
 | `src/flaps.ts` | The flipping departure times |
 | `src/style.css` | Look and layout |
 
 `npm test` checks the logic. `npm run build && npm run test:browser` runs the site in Chrome against a stand-in service. Set `CHROME` if Chrome is not at `/usr/bin/google-chrome`.
 
-To rename the app, change `src/name.ts`. It also splits the name into carriages for the logo.
+To rename the app, change the one line in `src/name.ts`.
 
 ## Licences
 

@@ -5,8 +5,12 @@ import { ApiError, fetchBoard, fetchSegments, fetchStations, fetchTrip, type Mat
 import { flaps } from './flaps.ts';
 import outline from './germany.json';
 import { TrainMap, type Theme } from './map.ts';
-import { APP_CARS, APP_NAME } from './name.ts';
-import { trainLogo } from './train.ts';
+import {
+  connection, describeView, findStop, isDay, passing, points, record, remember, totals, tripKm, TIGHT,
+  type Guess, type LogEntry, type Seen, type Verdict,
+} from './extras.ts';
+import { APP_NAME } from './name.ts';
+import { logo } from './train.ts';
 import {
   buildTrains, contains, decodePolyline, headingOf, inside, km, speedOf, kindOf, mergeBoard, positionOf, progress, requestFor,
   stationName, statusOf, stopDelay, trainName, tripPosition, tripStops,
@@ -33,6 +37,16 @@ function el(tag: string, props: Record<string, unknown> = {}, ...children: Child
 const clock = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
 const time = (iso?: string) => (iso ? clock.format(new Date(iso)) : '');
 
+/** Reads a saved list or table, falling back when it is missing or damaged. */
+function recall<T extends object>(key: string, empty: T): T {
+  try {
+    const value: unknown = JSON.parse(store(key) ?? 'null');
+    return value && typeof value === 'object' && Array.isArray(value) === Array.isArray(empty) ? (value as T) : empty;
+  } catch {
+    return empty;
+  }
+}
+
 function store(key: string, value?: string): string | null {
   try {
     if (value !== undefined) localStorage.setItem(key, value);
@@ -44,10 +58,15 @@ function store(key: string, value?: string): string | null {
 
 // ---------------------------------------------------------------- state
 
+type Ref = { id: string; name: string };
 type View =
   | { type: 'home' }
   | { type: 'about' }
-  | { type: 'train'; id: string; name: string }
+  | { type: 'near' }
+  | { type: 'log' }
+  | { type: 'connect'; a?: Ref; stop?: Ref; b?: Ref }
+  /** `to` is where the sharer gets off. `guess` is a friend's guess at the delay. */
+  | { type: 'train'; id: string; name: string; to?: string; guess?: number }
   | { type: 'station'; id: string; name: string };
 
 let map: TrainMap;
@@ -68,6 +87,14 @@ let trip: { legs: Leg[]; stops: Place[]; path: LngLat[] } | null = null;
 let board: { rows: StopTime[]; arrivals: boolean } | null = null;
 let arrivals = false;
 let detailError = '';
+/** The two trains of a connection, once loaded. */
+let change: { a: Place[]; b: Place[] | null } | null = null;
+/** Which form is open under the train's buttons. */
+let form: 'share' | 'log' | 'guess' | null = null;
+let formFrom = '';
+let formTo = '';
+let formGuess = 5;
+let lastDelay: { id: string; delay: number } | null = null;
 let loaded: { box: Box; zoom: number } | null = null;
 let updated = 0;
 let mapRequest: AbortController | null = null;
@@ -75,7 +102,10 @@ let detailRequest: AbortController | null = null;
 let failures = 0;
 let mapTimer = 0;
 const shown: Record<Kind, boolean> = { long: true, regional: true, suburban: true };
-let theme: Theme = (store('theme') as Theme | null) ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+/** Automatic follows the sun: the night colours come on at dusk. */
+let mode = ((m) => (m === 'light' || m === 'dark' ? m : 'auto'))(store('theme')) as Theme | 'auto';
+const themeNow = (): Theme => (mode !== 'auto' ? mode : isDay(me ?? [10.4, 51.2], Date.now()) ? 'light' : 'dark');
+let theme: Theme = themeNow();
 document.documentElement.dataset.theme = theme;
 
 const visible = () => {
@@ -92,6 +122,17 @@ try {
   const list: unknown = JSON.parse(store('saved') ?? '[]');
   if (Array.isArray(list)) saved = list.filter((s) => s && typeof s.name === 'string' && (s.type === 'train' || typeof s.id === 'string'));
 } catch { /* start with an empty list */ }
+
+type Link = { a: Ref; stop: Ref; b: Ref; at: number };
+let links = recall<Link[]>('connections', []).filter((l) => l?.a && l.stop && l.b && Date.now() - l.at < 86_400_000);
+let log = recall<LogEntry[]>('log', []).filter((e) => e && typeof e.name === 'string' && typeof e.km === 'number');
+let guesses = recall<Guess[]>('guesses', []).filter((g) => g && typeof g.name === 'string' && typeof g.guess === 'number');
+let seen = recall<Seen>('seen', {});
+const keep = () => {
+  store('connections', JSON.stringify(links));
+  store('log', JSON.stringify(log));
+  store('guesses', JSON.stringify(guesses));
+};
 
 /** Regional trains share one name, so only numbered long-distance trains can be saved. */
 const savable = (): Saved | null =>
@@ -120,7 +161,7 @@ function toast(message: string) {
   node.textContent = message;
   node.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (node.hidden = true), 5000);
+  toastTimer = window.setTimeout(() => (node.hidden = true), 3500);
 }
 
 // ---------------------------------------------------------------- loading
@@ -135,6 +176,53 @@ function rebuild(now: number) {
   trains = buildTrains(segments.list, segments.precision, now).filter((t) =>
     [positionOf(t, now).at, [t.from.lon, t.from.lat] as LngLat, [t.to.lon, t.to.lat] as LngLat].some((p) => inside(p, land)),
   );
+}
+
+/** Notes how late saved trains are, on this device only, to build up a picture over time. */
+function noteDelays() {
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
+  for (const s of saved) {
+    const train = s.type === 'train' && trains.find((t) => t.name === s.name);
+    if (train && train.delay !== null) seen = remember(seen, train.name, day, train.delay);
+  }
+  store('seen', JSON.stringify(seen));
+}
+
+/** Brings logbook trips and guesses up to date with what a train's stop list now says. */
+function settle(id: string, stops: Place[]) {
+  const now = Date.now();
+  const at = (name: string) => stops[findStop(stops, { name }, stationName)];
+  for (const e of log.filter((e) => e.id === id && !e.settled)) {
+    const stop = at(e.to);
+    if (!stop) continue;
+    e.due = Date.parse(stop.arrival ?? '') || e.due;
+    e.delay = stopDelay(stop, 'arrival');
+    e.settled = now >= e.due;
+  }
+  for (const g of guesses.filter((g) => g.id === id && g.actual === undefined)) {
+    const stop = at(g.stop);
+    if (!stop) continue;
+    g.due = Date.parse(stop.arrival ?? '') || g.due;
+    if (now >= g.due) g.actual = stopDelay(stop, 'arrival');
+  }
+  keep();
+}
+
+/** Looks up finished journeys, a few at a time to go easy on the live service. */
+async function settleDue(signal: AbortSignal) {
+  const now = Date.now();
+  const due = [...log.filter((e) => !e.settled && e.due < now), ...guesses.filter((g) => g.actual === undefined && g.due < now)];
+  for (const id of [...new Set(due.map((x) => x.id))].slice(0, 3)) {
+    try {
+      settle(id, tripStops((await fetchTrip(id, signal)).legs));
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+      // The timetable has dropped this journey, so its result will never come.
+      log.forEach((e) => { if (e.id === id) e.settled = true; });
+      guesses.forEach((g) => { if (g.id === id) g.actual ??= null; });
+      keep();
+    }
+  }
 }
 
 async function loadTrains() {
@@ -152,9 +240,10 @@ async function loadTrains() {
     loaded = wanted;
     updated = Date.now();
     failures = 0;
+    noteDelays();
     drawStations();
     draw();
-    if (view.type === 'home') render();
+    if (view.type === 'home' || view.type === 'near') render();
   } catch (error) {
     if (request !== mapRequest) return;
     failures++;
@@ -195,6 +284,13 @@ async function loadDetail(first = false) {
       if (request !== detailRequest) return;
       const path = legs.flatMap((l) => (l.legGeometry ? decodePolyline(l.legGeometry.points, l.legGeometry.precision) : []));
       trip = { legs, stops: tripStops(legs), path };
+      settle(current.id, trip.stops);
+      const delay = stopDelay(trip.stops[progress(trip.stops, Date.now()).next], 'arrival');
+      if (delay !== null) {
+        if (lastDelay?.id === current.id && Math.abs(delay - lastDelay.delay) >= 2)
+          toast(`${current.name} is now ${delay > 0 ? `${delay} min late` : 'on time'}.`);
+        lastDelay = { id: current.id, delay };
+      }
       view = { ...current, name: trainName(legs[0]?.displayName ?? current.name) };
       map.setRoute(path, trip.stops);
       if (first) {
@@ -209,6 +305,23 @@ async function loadDetail(first = false) {
       board = { rows: mergeBoard(data.stopTimes, wantArrivals), arrivals: wantArrivals };
       if (first) render(true);
       if (first && data.place) flyTo([data.place.lon, data.place.lat], Math.max(map.gl.getZoom(), 11));
+    } else if (current.type === 'connect' && current.a) {
+      const [a, b] = await Promise.all([current.a, current.b].map((t) => t && fetchTrip(t.id, request.signal)));
+      if (request !== detailRequest || !a) return;
+      const stops = tripStops(a.legs);
+      change = { a: stops, b: b ? tripStops(b.legs) : null };
+      const path = a.legs.flatMap((l) => (l.legGeometry ? decodePolyline(l.legGeometry.points, l.legGeometry.precision) : []));
+      map.setRoute(path, stops);
+      if (current.stop && !current.b) {
+        const stop = stops[findStop(stops, current.stop, stationName)];
+        const data = await fetchBoard(current.stop.id, false, request.signal, Date.parse(stop?.arrival ?? '') || undefined);
+        if (request !== detailRequest) return;
+        board = { rows: mergeBoard(data.stopTimes, false), arrivals: false };
+        if (first && stop) { render(true); flyTo([stop.lon, stop.lat], 11); }
+      }
+    } else if (current.type === 'log') {
+      await settleDue(request.signal);
+      if (request !== detailRequest) return;
     } else return;
     detailError = '';
   } catch (error) {
@@ -284,7 +397,7 @@ function drawStations() {
 
 /** Keeps a target clear of the panel: above it on phones, right of it on wide screens. */
 const offset = (): [number, number] =>
-  innerWidth >= 800 ? [210, 0] : [0, -(size === 'closed' ? 40 : Math.min(innerHeight * 0.3, $('sheet').offsetHeight / 2 - 45))];
+  innerWidth >= 800 ? [218, 0] : [0, -(size === 'closed' ? 40 : Math.min(innerHeight * 0.3, $('sheet').offsetHeight / 2 - 45))];
 
 function flyTo(center: LngLat, zoom: number) {
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -326,6 +439,9 @@ function rideFrame() {
   if (now - ride.checked > 2500) {
     ride.checked = now;
     checkView();
+    const text = describeView(map.sights(), positionOf(train, now).at);
+    const line = document.querySelector('.passing');
+    if (line) line.textContent = text;
   }
   ride.frame = requestAnimationFrame(rideFrame);
 }
@@ -344,6 +460,7 @@ function stopRide() {
 // ---------------------------------------------------------------- navigation
 
 function open(next: View, push = true) {
+  $('toast').hidden = true;
   detailRequest?.abort();
   detailRequest = null;
   view = next;
@@ -355,33 +472,61 @@ function open(next: View, push = true) {
   scrub = null;
   scrubbing = false;
   hoverId = null;
+  change = null;
+  if (form) size = 'half';
+  form = null;
   map.setGhost(null);
   if (size === 'closed') size = 'half';
   map.setRoute([], []);
   if (push) {
-    const hash =
-      next.type === 'train' || next.type === 'station'
-        ? '#' + new URLSearchParams({ [next.type]: next.id, name: next.name })
-        : next.type === 'about' ? '#about' : '#';
-    history.pushState(null, '', hash);
+    history.pushState(null, '', hashOf(next));
   }
   render(true);
   draw();
-  if (next.type === 'train' || next.type === 'station') void loadDetail(true);
+  if (next.type !== 'home' && next.type !== 'about' && next.type !== 'near') void loadDetail(true);
+}
+
+function hashOf(v: View): string {
+  const q = new URLSearchParams();
+  if (v.type === 'train' || v.type === 'station') {
+    q.set(v.type, v.id);
+    q.set('name', v.name);
+    if (v.type === 'train' && v.to) q.set('to', v.to);
+    if (v.type === 'train' && v.guess !== undefined) q.set('guess', String(v.guess));
+  } else if (v.type === 'connect' && v.a) {
+    for (const key of ['a', 'stop', 'b'] as const) {
+      const ref = v[key];
+      if (ref) { q.set(key === 'a' ? 'connect' : key, ref.id); q.set(`${key}name`, ref.name); }
+    }
+  } else return v.type === 'home' ? '#' : `#${v.type}`;
+  return `#${q}`;
 }
 
 function fromHash(): View {
-  if (location.hash === '#about') return { type: 'about' };
+  const plain = location.hash.slice(1);
+  if (plain === 'about' || plain === 'near' || plain === 'log' || plain === 'connect') return { type: plain };
   const params = new URLSearchParams(location.hash.slice(1));
   const name = params.get('name') ?? '';
   const train = params.get('train');
   const station = params.get('station');
-  if (train) return { type: 'train', id: train, name: name || 'Train' };
+  const ref = (key: string, label: string): Ref | undefined => {
+    const id = params.get(key);
+    return id ? { id, name: params.get(label) || 'Train' } : undefined;
+  };
+  const a = ref('connect', 'aname');
+  if (a) {
+    const stop = ref('stop', 'stopname');
+    return { type: 'connect', a, stop, b: stop && ref('b', 'bname') };
+  }
+  const guess = params.has('guess') ? Math.round(Number(params.get('guess'))) : NaN;
+  if (train) return { type: 'train', id: train, name: name || 'Train', to: params.get('to') ?? undefined, guess: guess >= 0 && guess <= 300 ? guess : undefined };
   if (station) return { type: 'station', id: station, name: name || 'Station' };
   return { type: 'home' };
 }
 
-const openTrain = (id: string, name: string) => open({ type: 'train', id, name });
+/** On an empty connection page, picking a train starts the connection. */
+const openTrain = (id: string, name: string) =>
+  open(view.type === 'connect' && !view.a ? { type: 'connect', a: { id, name } } : { type: 'train', id, name });
 const openStation = (p: { stopId?: string; name: string }) =>
   p.stopId && open({ type: 'station', id: p.stopId, name: stationName(p.name) });
 
@@ -409,7 +554,7 @@ const head = (title: string, sub: string) =>
     saveButton(),
     !ride && el('button', { 'aria-label': size === 'closed' ? 'Show details' : 'Hide details', 'aria-expanded': size !== 'closed', onclick: () => { size = size === 'closed' ? 'half' : 'closed'; render(); } },
       icon(size === 'closed' ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6')),
-    view.type !== 'home' && !ride && el('button', { 'aria-label': 'Close', onclick: () => open({ type: 'home' }) }, icon('M6 6l12 12M18 6L6 18')));
+    !['home', 'near', 'log'].includes(view.type) && !(view.type === 'connect' && !view.a) && !ride && el('button', { 'aria-label': 'Close', onclick: () => open(view.type === 'connect' ? { type: 'connect' } : { type: 'home' }) }, icon('M6 6l12 12M18 6L6 18')));
 
 function saveButton(): HTMLElement | null {
   const s = savable();
@@ -448,20 +593,13 @@ function homeView(): Child[] {
   const sub = live.length
     ? `${scope[0].toUpperCase()}${scope.slice(1)} now. ${Math.round((punctual / live.length) * 100)}% on time.`
     : failures && !updated ? 'The live service is not answering. Trying again soon.' : '';
-  const now = Date.now();
-  const near = me
-    ? list.map((t) => ({ t, d: km(me!, positionOf(t, now).at) })).filter((x) => x.d <= 25).sort((a, b) => a.d - b.d).slice(0, 8)
-    : null;
   return [
     head(title, sub),
     el('div', { class: 'body' },
+      filterRow(),
       all.length > 0 && delayBar(all),
       saved.length > 0 && el('h2', {}, 'Saved'),
       saved.length > 0 && el('div', {}, ...saved.map(savedRow)),
-      near && el('h2', {}, 'Near you'),
-      near && (near.length
-        ? el('div', {}, ...near.map(({ t, d }) => trainRow(t, `about ${d < 10 ? d.toFixed(1) : Math.round(d)} km away`)))
-        : el('p', { class: 'note' }, 'No trains within 25 km right now.')),
       worst.length > 0 && el('h2', {}, 'Most delayed now'),
       el('div', {}, ...worst.map((t) => trainRow(t))),
       updated > 0 && map.gl.getZoom() < 7 &&
@@ -488,8 +626,8 @@ function delayBar(all: Train[]): HTMLElement {
 function savedRow(s: Saved): HTMLElement {
   if (s.type === 'station') return el('button', { class: 'row', onclick: () => open({ type: 'station', id: s.id, name: s.name }) }, el('b', {}, s.name), el('span'), el('span', { class: 'badge unknown' }, 'Departures'));
   const running = trains.find((t) => t.name === s.name);
-  if (running) return trainRow(running);
-  return el('button', { class: 'row', onclick: () => toast(map.gl.getZoom() < 7 ? `${s.name} is not running right now.` : 'Show all of Germany to look for this train.') }, el('b', {}, s.name), el('span'), el('span', { class: 'badge unknown' }, 'Not on the map'));
+  if (running) return trainRow(running, record(seen, s.name));
+  return el('button', { class: 'row', onclick: () => toast(map.gl.getZoom() < 7 ? `${s.name} is not running right now.` : 'Show all of Germany to look for this train.') }, el('b', {}, s.name), el('span'), el('span', { class: 'badge unknown' }, 'Not on the map'), el('small', {}, record(seen, s.name) ?? null));
 }
 
 /** Describes where a train is at a given time, in words. */
@@ -566,7 +704,7 @@ function rideText(now: number): string {
 function rideView(name: string): Child[] {
   return [
     head(name, ''),
-    el('div', { class: 'ride' }, el('p', { class: 'rideline' }, rideText(Date.now())), el('button', { onclick: stopRide }, 'Leave ride')),
+    el('div', { class: 'ride' }, el('div', {}, el('p', { class: 'rideline' }, rideText(Date.now())), el('p', { class: 'passing' })), el('button', { onclick: stopRide }, 'Leave ride')),
   ];
 }
 
@@ -591,18 +729,273 @@ function trainView(id: string, name: string): Child[] {
     : p.state === 'moving' ? `Next stop ${place} at ${time(next.arrival)}.`
     : `Arrived at ${place} at ${time(next.arrival)}.`;
   const alerts = [...new Set(legs.flatMap((l) => l.alerts ?? []).map((a) => a.headerText || a.descriptionText || '').filter(Boolean))];
-  out.push(
+  out.push(el('div', { class: 'body flush' },
+    !dead && arrivalCard(stops),
     el('p', { class: 'now fixed' }, line, ' ', !dead && badge(delay)),
     el('div', { class: 'actions' },
-      el('button', { class: 'main', onclick: startRide }, icon('M5 4l15 8-15 8z'), 'Ride along'),
-      el('button', { 'aria-pressed': follow, onclick: () => { follow = !follow; render(); const at = pickedAt(); if (follow && at) flyTo(at, Math.max(map.gl.getZoom(), 10)); } }, icon('M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z'), follow ? 'Following' : 'Follow'),
-      el('button', { onclick: () => share(name) }, icon('M12 15V4M8 7.5L12 3.5l4 4M5 12v7h14v-7'), 'Share')),
-    !dead && slider(stops),
-    el('div', { class: 'body' },
+      el('button', { class: 'main', onclick: startRide }, icon('M5 4l15 8-15 8z'), 'Ride along')),
+    trainTools(),
+    formView(stops),
+    !dead && !form && slider(stops),
+    el('div', { class: 'inset' },
       detailError && el('p', { class: 'alert' }, detailError),
       ...alerts.map((a) => el('p', { class: 'alert' }, a)),
-      el('ol', { class: 'stops', 'data-train': id }, ...stops.map((s, i) => stopRow(s, i, p, stops.length)), el('li', { class: 'marker', 'aria-hidden': 'true' }))));
+      el('ol', { class: 'stops', 'data-train': id }, ...stops.map((s, i) => stopRow(s, i, p, stops.length)), el('li', { class: 'marker', 'aria-hidden': 'true' })))));
   return out;
+}
+
+/** Shown to someone who opens a shared link: when the train gets to that person's stop. */
+function arrivalCard(stops: Place[]): Child {
+  if (view.type !== 'train' || !view.to) return null;
+  const stop = stops[findStop(stops, { name: view.to }, stationName)];
+  if (!stop?.arrival) return null;
+  if (stop.cancelled) return el('p', { class: 'alert arrive' }, `${view.to} is cancelled on this journey.`);
+  const minutes = Math.ceil((Date.parse(stop.arrival) - Date.now()) / 60_000);
+  const wait = minutes > 90 ? `in ${Math.floor(minutes / 60)} h ${minutes % 60} min` : `in ${minutes} min`;
+  const delay = stopDelay(stop, 'arrival');
+  const late = delay === null ? 'no live data' : delay > 0 ? `${delay} min late` : 'on time';
+  return el('div', { class: 'arrive' },
+    el('span', {}, `${minutes > 0 ? 'Arrives' : 'Arrived'} at ${view.to}`),
+    el('strong', {}, time(stop.arrival)),
+    el('span', {}, [minutes > 0 && wait, late].filter(Boolean).join(', ')),
+    track(stop) && el('small', {}, track(stop)));
+}
+
+function trainTools(): HTMLElement {
+  const current = view as Extract<View, { type: 'train' }>;
+  const item = (label: string, path: string, on: boolean, action: () => void) =>
+    el('button', { 'aria-pressed': on, onclick: action }, icon(path), label);
+  const toggle = (name: NonNullable<typeof form>) => () => {
+    form = form === name ? null : name;
+    if (!form && view.type === 'train') view = { ...view, guess: undefined };
+    formFrom = formTo = '';
+    formGuess = 5;
+    if (form && innerWidth < 800) size = 'tall'; // Forms need the room on a phone.
+    render();
+    document.querySelector('.kit')?.scrollIntoView({ block: 'nearest' });
+  };
+  return el('div', { class: 'kit' },
+    item(follow ? 'Following' : 'Follow', 'M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', follow, () => {
+      follow = !follow;
+      render();
+      const at = pickedAt();
+      if (follow && at) flyTo(at, Math.max(map.gl.getZoom(), 10));
+    }),
+    item('Share', 'M12 15V4M8 7.5L12 3.500l4 4M5 12v7h14v-7', form === 'share', toggle('share')),
+    item('Connect', 'M4 7h9a4 4 0 0 1 4 4v6M13.500 13.500L17 17l3.500-3.500', false, () => open({ type: 'connect', a: { id: current.id, name: current.name } })),
+    item('Log', 'M6 4h12v16l-6-3.500L6 20zM9.500 9h5', form === 'log', toggle('log')),
+    item('Guess', 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4.500l3 2', form === 'guess', toggle('guess')));
+}
+
+function formView(stops: Place[]): Child {
+  if (view.type !== 'train') return null;
+  const { id, name, guess: friend } = view;
+  const now = Date.now();
+  const served = stops.filter((s) => !s.cancelled);
+  const ahead = served.filter((s) => Date.parse(s.arrival ?? '') > now);
+  const last = served[served.length - 1];
+  if (!form && friend !== undefined && ahead.length && !guesses.some((g) => g.id === id)) form = 'guess';
+  if (form === 'share') {
+    return el('div', { class: 'form' },
+      el('h2', {}, 'Where do you get off?'),
+      el('p', { class: 'note' }, 'Friends see your arrival time, and it keeps updating.'),
+      ...ahead.map((s) => el('button', { class: 'row', onclick: () => {
+        const to = stationName(s.name);
+        const delay = stopDelay(s, 'arrival');
+        void share(name, hashOf({ type: 'train', id, name, to }), `I'm on ${name}, arriving at ${to} at ${time(s.arrival)}${delay && delay > 0 ? ` (${delay} min late)` : ''}. Follow along:`);
+      } }, el('b', {}, stationName(s.name)), el('span'), el('span', { class: 'badge' }, time(s.arrival)))),
+      el('button', { class: 'link', onclick: () => share(name, hashOf({ type: 'train', id, name })) }, 'Share the train without a stop'));
+  }
+  if (form === 'log') {
+    const names = served.map((s) => stationName(s.name));
+    formFrom ||= names[0];
+    formTo ||= names[names.length - 1];
+    const pick = (label: string, value: string, list: string[], set: (v: string) => void) =>
+      el('label', {}, label, el('select', { onchange: (e: Event) => { set((e.target as HTMLSelectElement).value); (e.target as HTMLElement).blur(); render(); } },
+        ...list.map((n) => el('option', { value: n, selected: n === value ? '' : null }, n))));
+    const start = names.indexOf(formFrom);
+    if (names.indexOf(formTo) <= start) formTo = names[names.length - 1];
+    return el('div', { class: 'form' },
+      el('h2', {}, 'Add to your logbook'),
+      el('div', { class: 'pair' },
+        pick('Got on at', formFrom, names.slice(0, -1), (v) => (formFrom = v)),
+        pick('Got off at', formTo, names.slice(start + 1), (v) => (formTo = v))),
+      el('button', { class: 'solid', onclick: () => {
+        const from = stops.findIndex((s) => !s.cancelled && stationName(s.name) === formFrom);
+        const to = stops.findIndex((s) => !s.cancelled && stationName(s.name) === formTo);
+        const due = Date.parse(stops[to].arrival ?? '');
+        log = [{ id, name, from: formFrom, to: formTo, due, km: tripKm(stops, trip!.path, from, to), delay: stopDelay(stops[to], 'arrival'), settled: due <= now },
+          ...log.filter((e) => !(e.id === id && e.from === formFrom && e.to === formTo))];
+        keep();
+        form = null;
+        size = 'half';
+        render();
+        toast('Trip added to your logbook.');
+      } }, 'Add trip'));
+  }
+  if (form === 'guess') {
+    const end = stationName(last.name);
+    const mine = guesses.find((g) => g.id === id);
+    if (mine) {
+      return el('div', { class: 'form' },
+        el('h2', {}, `Your guess: ${mine.guess ? `${mine.guess} min late` : 'on time'}`),
+        el('p', { class: 'note' }, `${mine.friend !== undefined ? `Your friend says ${mine.friend} min. ` : ''}The result appears in your logbook after the train reaches ${mine.stop}.`),
+        el('button', { class: 'solid', onclick: () => share(name, hashOf({ type: 'train', id, name, guess: mine.guess }), `I think ${name} will reach ${mine.stop} ${mine.guess} min late. What's your guess?`) }, 'Challenge a friend'));
+    }
+    if (!ahead.includes(last)) return el('div', { class: 'form' }, el('p', { class: 'note' }, 'This train has arrived, so guessing is closed.'));
+    const step = (by: number) => () => { formGuess = Math.min(300, Math.max(0, formGuess + by)); render(); };
+    return el('div', { class: 'form' },
+      el('h2', {}, `How late will it reach ${end}?`),
+      friend !== undefined && el('p', { class: 'note' }, `Your friend says ${friend} min. Can you get closer?`),
+      el('div', { class: 'stepper' },
+        el('button', { 'aria-label': '5 less', onclick: step(-5) }, '−5'), el('button', { 'aria-label': '1 less', onclick: step(-1) }, '−1'),
+        el('output', {}, `${formGuess} min`),
+        el('button', { 'aria-label': '1 more', onclick: step(1) }, '+1'), el('button', { 'aria-label': '5 more', onclick: step(5) }, '+5')),
+      el('button', { class: 'solid', onclick: () => {
+        guesses = [{ id, name, stop: end, due: Date.parse(last.arrival ?? ''), guess: formGuess, friend }, ...guesses].slice(0, 50);
+        keep();
+        render();
+      } }, 'Lock in guess'));
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- what's that train?
+
+function nearView(): Child[] {
+  if (!me)
+    return [
+      head("What's that train?", 'See which train is about to pass you.'),
+      el('div', { class: 'body' },
+        el('button', { class: 'solid', onclick: locate }, 'Use my location'),
+        el('p', { class: 'note' }, 'Your exact location stays on this device. The map area around it is sent to the map and train services.')),
+    ];
+  const now = Date.now();
+  const list = passing(trains, me, now);
+  const best = list[0];
+  const when = (at: number) => (at - now < 30_000 ? 'now' : at - now < 90_000 ? 'in about 1 min' : `in about ${Math.round((at - now) / 60_000)} min`);
+  const away = (d: number) => (d < 1 ? `${Math.max(1, Math.round(d * 10)) * 100} m` : `${d < 10 ? d.toFixed(1) : Math.round(d)} km`);
+  const around = trains.map((t) => ({ t, d: km(me!, positionOf(t, now).at) })).filter((x) => x.d <= 25).sort((a, b) => a.d - b.d).slice(0, 10);
+  return [
+    head(best ? `Probably ${best.train.name}` : 'Nothing passing soon', best ? `to ${stationName(best.train.to.name)}, about ${away(best.km)} away ${when(best.at)}` : 'No train is due within 1.5 km of you before its next stop.'),
+    el('div', { class: 'body' },
+      best && el('div', {}, trainRow(best.train)),
+      list.length > 1 && el('h2', {}, 'Passing after that'),
+      el('div', {}, ...list.slice(1, 6).map((p) => trainRow(p.train, `about ${away(p.km)} away ${when(p.at)}`))),
+      el('h2', {}, 'Near you'),
+      around.length ? el('div', {}, ...around.map(({ t, d }) => trainRow(t, `about ${away(d)} away now`))) : el('p', { class: 'note' }, 'No trains within 25 km right now.'),
+      el('p', { class: 'note' }, 'A best guess. Positions are estimated from stop times, so a train can pass a few minutes earlier or later.')),
+  ];
+}
+
+// ---------------------------------------------------------------- connections
+
+const VERDICTS: Record<Verdict, [string, Status]> = {
+  safe: ['Safe', 'ontime'], tight: ['Tight', 'late'], missed: ['Missed', 'verylate'], cancelled: ['Cancelled', 'verylate'],
+};
+
+function connectView(): Child[] {
+  const v = view as Extract<View, { type: 'connect' }>;
+  if (!v.a) {
+    const quick = saved.map((s) => s.type === 'train' && trains.find((t) => t.name === s.name)).filter((t): t is Train => !!t);
+    return [
+      head('Will you make it?', 'Check the time you have to change trains.'),
+      el('div', { class: 'body' },
+        el('button', { class: 'solid', onclick: () => $('query').focus() }, 'Find your first train'),
+        el('p', { class: 'note' }, 'You can also tap it on the map.'),
+        quick.length > 0 && el('h2', {}, 'Your saved trains'),
+        el('div', {}, ...quick.map((t) => trainRow(t))),
+        links.length > 0 && el('h2', {}, 'Checked today'),
+        el('div', {}, ...links.map((l) => el('button', { class: 'row', onclick: () => open({ type: 'connect', a: l.a, stop: l.stop, b: l.b }) },
+          el('b', {}, `${l.a.name} to ${l.b.name}`), el('span', {}, `at ${l.stop.name}`), el('span', { class: 'badge unknown' }, 'Check'))))),
+    ];
+  }
+  const { a, stop, b } = v;
+  const waiting = (title: string, sub: string) => [head(title, sub), el('div', { class: 'body' }, el('p', { class: 'now' }, detailError || 'Loading…'))];
+  if (!change) return waiting(a.name, stop ? `at ${stop.name}` : 'Where do you change?');
+  const now = Date.now();
+  if (!stop) {
+    const ahead = change.a.filter((s, i) => i > 0 && !s.cancelled && s.stopId && Date.parse(s.arrival ?? '') > now);
+    return [
+      head('Where do you change?', `From ${a.name}`),
+      el('div', { class: 'body' },
+        ...ahead.map((s) => el('button', { class: 'row', onclick: () => open({ type: 'connect', a, stop: { id: s.stopId!, name: stationName(s.name) } }) },
+          el('b', {}, stationName(s.name)), el('span', {}, track(s)), el('span', { class: 'badge' }, time(s.arrival)))),
+        !ahead.length && el('p', { class: 'now' }, 'This train has no more stops today.')),
+    ];
+  }
+  const inAt = change.a[findStop(change.a, stop, stationName)];
+  if (!b) {
+    if (!board) return waiting('Which train next?', `at ${stop.name}`);
+    const rows = board.rows.filter((r) => r.tripId !== a.id && trainName(r.displayName) !== a.name);
+    return [
+      head('Which train next?', `You reach ${stop.name} at ${time(inAt?.arrival)}`),
+      el('div', { class: 'body' },
+        !rows.length && el('p', { class: 'now' }, 'No trains found after you arrive.'),
+        ...rows.map((r, i) => boardRow(r, i, false, () => open({ type: 'connect', a, stop, b: { id: r.tripId, name: trainName(r.displayName) } })))),
+    ];
+  }
+  const outAt = change.b && change.b[findStop(change.b, { ...stop, lat: inAt?.lat, lon: inAt?.lon }, stationName)];
+  if (!inAt?.arrival || !outAt?.departure) return waiting(`${a.name} to ${b.name}`, 'These two trains no longer meet here.');
+  const { verdict, minutes } = connection(Date.parse(inAt.arrival), Date.parse(outAt.departure), !!(inAt.cancelled || outAt.cancelled));
+  if (!links.some((l) => l.a.id === a.id && l.b.id === b.id)) {
+    links = [{ a, stop, b, at: now }, ...links].slice(0, 8);
+    keep();
+  }
+  const [word, tone] = VERDICTS[verdict];
+  const unsure = [stopDelay(inAt, 'arrival') === null && a.name, stopDelay(outAt, 'departure') === null && b.name].filter(Boolean).join(' or ');
+  const side = (t: Ref, s: Place, which: 'arrival' | 'departure') =>
+    el('button', { class: 'row timed', onclick: () => open({ type: 'train', id: t.id, name: t.name }) },
+      el('span', { class: 'time' }, time(s[which])),
+      el('span', { class: 'place' }, el('b', {}, t.name), which === 'arrival' ? 'arrives' : 'leaves'),
+      badge(stopDelay(s, which), s.cancelled), el('small', {}, track(s)));
+  return [
+    head(verdict === 'cancelled' ? 'Connection cancelled' : minutes < 0 ? `${-minutes} min too late` : `${minutes} min to change`, `at ${stop.name}`),
+    el('div', { class: 'body' },
+      detailError && el('p', { class: 'alert' }, detailError),
+      el('p', { class: `verdict ${tone}` }, word),
+      side(a, inAt, 'arrival'), side(b, outAt, 'departure'),
+      el('div', { class: 'pair' },
+        el('button', { class: verdict === 'safe' ? 'soft' : 'solid', onclick: () => open({ type: 'connect', a, stop }) }, 'Other trains'),
+        el('button', { class: 'soft', onclick: () => share(`${a.name} to ${b.name}`, undefined, `${a.name} to ${b.name} at ${stop.name}: ${word.toLowerCase()}, ${minutes} min to change.`) }, 'Share')),
+      el('p', { class: 'note' }, `${unsure ? `No live data for ${unsure}, so this uses the timetable. ` : ''}Under ${TIGHT} minutes counts as tight. Large stations can take longer.`)),
+  ];
+}
+
+// ---------------------------------------------------------------- logbook
+
+function logView(): Child[] {
+  const sum = totals(log);
+  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'Europe/Berlin' });
+  const stat = (value: number, label: string) => el('div', {}, el('dd', {}, value.toLocaleString('en-GB')), el('dt', {}, label));
+  const drop = (label: string, action: () => void) =>
+    el('button', { class: 'drop', 'aria-label': label, onclick: () => { action(); keep(); render(); } }, icon('M7 7l10 10M17 7L7 17'));
+  const done = guesses.filter((g) => typeof g.actual === 'number');
+  const score = done.reduce((n, g) => n + points(g.guess, g.actual!), 0);
+  const result = (g: Guess) => {
+    if (g.actual === undefined) return `You said ${g.guess} min. Result after ${clock.format(g.due)}.`;
+    if (g.actual === null) return `You said ${g.guess} min. There was no live data to check it.`;
+    const mine = Math.abs(g.guess - g.actual);
+    const theirs = g.friend === undefined ? null : Math.abs(g.friend - g.actual);
+    const beat = theirs === null ? '' : mine < theirs ? ' You beat your friend.' : mine > theirs ? ' Your friend was closer.' : ' A draw with your friend.';
+    return `You said ${g.guess} min, it was ${g.actual}.${beat}`;
+  };
+  return [
+    head('Logbook', log.length ? '' : 'Trips you have taken, kept on this device.'),
+    el('div', { class: 'body' },
+      log.length > 0 && el('dl', { class: 'stats' }, stat(sum.km, 'km travelled'), stat(sum.trips, sum.trips === 1 ? 'trip' : 'trips'), stat(sum.stations, 'stations'), stat(sum.lost, 'min lost to delays')),
+      !log.length && el('p', {}, 'Open the train you are on and choose Log to add your first trip.'),
+      el('ul', { class: 'entries' }, ...log.map((e) => el('li', {},
+        el('b', {}, `${e.from} to ${e.to}`),
+        el('span', {}, `${e.name}, ${day.format(e.due)}, ${e.km} km`),
+        badge(e.delay), drop(`Remove ${e.from} to ${e.to}`, () => { log = log.filter((x) => x !== e); })))),
+      el('h2', {}, done.length ? `Delay guesses: ${score} points` : 'Delay guesses'),
+      !guesses.length && el('p', { class: 'note' }, 'Open a train and choose Guess to bet on its delay. Spot on is 10 points, within 2 minutes is 6, within 5 is 3.'),
+      el('ul', { class: 'entries' }, ...guesses.map((g) => el('li', {},
+        el('b', {}, `${g.name} to ${g.stop}`), el('span', {}, result(g)),
+        el('span', { class: 'badge' }, typeof g.actual === 'number' ? `${points(g.guess, g.actual)} points` : ''),
+        drop(`Remove guess for ${g.name}`, () => { guesses = guesses.filter((x) => x !== g); }))))),
+  ];
 }
 
 function stopRow(s: Place, i: number, p: ReturnType<typeof progress>, count: number) {
@@ -620,6 +1013,17 @@ function stopRow(s: Place, i: number, p: ReturnType<typeof progress>, count: num
       delay ? el('span', { class: `badge ${statusOf(delay)}` }, ` ${time(actual)}`) : null));
 }
 
+function boardRow(r: StopTime, i: number, arriving: boolean, action: () => void): HTMLElement {
+  const s = r.place;
+  const off = r.cancelled || r.tripCancelled;
+  const where = arriving ? `from ${stationName(r.tripFrom?.name ?? '')}` : stationName(r.headsign || r.tripTo?.name || '');
+  return el('button', { class: 'row timed', onclick: action },
+    el('span', { class: `time${off ? ' gone' : ''}` }, flaps(`time${i}`, time(arriving ? s.scheduledArrival : s.scheduledDeparture), i * 90)),
+    el('span', { class: 'place' }, el('b', {}, where), ` ${trainName(r.displayName)}`),
+    badge(stopDelay(s, arriving ? 'arrival' : 'departure'), off),
+    el('small', {}, track(s)));
+}
+
 function stationView(name: string): Child[] {
   const tab = (label: string, on: boolean) =>
     el('button', { 'aria-pressed': arrivals === on, onclick: () => { if (arrivals === on) return; arrivals = on; board = null; render(true); void loadDetail(); } }, label);
@@ -631,17 +1035,7 @@ function stationView(name: string): Child[] {
       detailError && el('p', { class: 'now' }, detailError),
       !board && !detailError && el('p', { class: 'now' }, 'Loading trains…'),
       board && !rows.length && el('p', { class: 'now' }, 'No trains found for the next few hours.'),
-      ...rows.map((r, i) => {
-        const s = r.place;
-        const planned = board!.arrivals ? s.scheduledArrival : s.scheduledDeparture;
-        const off = r.cancelled || r.tripCancelled;
-        const where = board!.arrivals ? `from ${stationName(r.tripFrom?.name ?? '')}` : stationName(r.headsign || r.tripTo?.name || '');
-        return el('button', { class: 'row timed', onclick: () => openTrain(r.tripId, trainName(r.displayName)) },
-          el('span', { class: `time${off ? ' gone' : ''}` }, flaps(`time${i}`, time(planned), i * 90)),
-          el('span', { class: 'place' }, el('b', {}, where), ` ${trainName(r.displayName)}`),
-          badge(stopDelay(s, board!.arrivals ? 'arrival' : 'departure'), off),
-          el('small', {}, track(s)));
-      })),
+      ...rows.map((r, i) => boardRow(r, i, board!.arrivals, () => openTrain(r.tripId, trainName(r.displayName))))),
   ];
 }
 
@@ -665,11 +1059,12 @@ function aboutView(): Child[] {
       el('p', {}, 'If you find this useful, consider ', link('https://transitous.org/', 'supporting Transitous'), '.'),
       REPO && el('p', {}, 'See the ', link(REPO, 'source code'), ' or ', link(`${REPO}/issues`, 'report a problem or get in touch'), '.'),
       el('h2', {}, 'Privacy'),
-      el('p', {}, 'There are no accounts, cookies or tracking. Your location stays on this device, but the map area you look at is sent to the map and train services.')),
+      el('p', {}, 'There are no accounts, cookies or tracking. Your logbook, guesses and saved trains stay on this device. Your exact location stays on this device, but the map area you look at is sent to the map and train services.')),
   ];
 }
 
 function render(top = false) {
+  if (document.activeElement instanceof HTMLSelectElement) return; // Never close an open list.
   if (scrubbing) return; // Never pull the slider out from under a finger.
   const sheet = $('sheet');
   const before = sheet.querySelector('.body')?.scrollTop ?? 0;
@@ -678,29 +1073,32 @@ function render(top = false) {
     : view.type === 'train' ? trainView(view.id, view.name)
     : view.type === 'station' ? stationView(view.name)
     : view.type === 'about' ? aboutView()
+    : view.type === 'near' ? nearView()
+    : view.type === 'connect' ? connectView()
+    : view.type === 'log' ? logView()
     : homeView();
   sheet.replaceChildren(...parts.filter((p): p is Node | string => !!p));
   sheet.classList.toggle('closed', size === 'closed' && !ride);
   sheet.dataset.size = ride ? 'ride' : size;
   const body = sheet.querySelector('.body');
   if (body) {
-    const next = body.querySelector<HTMLElement>('.stops .next');
     if (!top) body.scrollTop = before;
-    else if (next && !body.querySelector('.alert')) body.scrollTop = next.getBoundingClientRect().top - body.getBoundingClientRect().top - 70;
   }
   placeMarker();
+  drawTabs();
   document.title = view.type === 'train' || view.type === 'station' ? `${view.name} | ${APP_NAME}` : `${APP_NAME}: live trains in Germany`;
 }
 
-async function share(name: string) {
+async function share(name: string, hash = location.hash, text?: string) {
+  const url = new URL(hash, location.href).href;
   try {
-    if (navigator.share) await navigator.share({ title: name, url: location.href });
+    if (navigator.share) await navigator.share({ title: name, text, url });
     else {
-      await navigator.clipboard.writeText(location.href);
+      await navigator.clipboard.writeText(text ? `${text} ${url}` : url);
       toast('Link copied');
     }
   } catch (error) {
-    if ((error as Error).name !== 'AbortError') toast('Copy the link from the address bar.');
+    if ((error as Error).name !== 'AbortError') toast('Could not share. Copy the link from the address bar.');
   }
 }
 
@@ -771,16 +1169,36 @@ document.addEventListener('pointerdown', (event) => {
 
 // ---------------------------------------------------------------- controls
 
-function drawFilters() {
+function filterRow(): HTMLElement {
   const names: [Kind, string][] = [['long', 'ICE / IC'], ['regional', 'Regional'], ['suburban', 'S-Bahn']];
-  $('filters').replaceChildren(...names.map(([kind, label]) =>
+  return el('div', { class: 'filters', role: 'group', 'aria-label': 'Show trains' }, ...names.map(([kind, label]) =>
     el('button', { 'aria-pressed': shown[kind], onclick: () => {
       shown[kind] = !shown[kind];
-      drawFilters(); drawStations(); draw();
-      if (view.type === 'home') render();
+      drawStations(); draw(); render();
       const needed = { long: 0, regional: 7, suburban: 8.5 }[kind];
       if (shown[kind] && map.gl.getZoom() < needed) toast(`Zoom in to see ${label === 'S-Bahn' ? label : 'regional trains'}.`);
     } }, label)));
+}
+
+const TABS: [View & { type: 'home' | 'near' | 'connect' | 'log' }, string, string][] = [
+  [{ type: 'home' }, 'Live', 'M7 4h10a2 2 0 0 1 2 2v9a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V6a2 2 0 0 1 2-2zM5 11h14M9 18l-2 3M15 18l2 3M9 14.500h.01M15 14.500h.01'],
+  [{ type: 'near' }, 'Nearby', 'M12 21s-6.500-5.700-6.500-11a6.500 6.500 0 0 1 13 0c0 5.300-6.500 11-6.500 11zM12 7.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z'],
+  [{ type: 'connect' }, 'Connect', 'M4 7h9a4 4 0 0 1 4 4v6M13.500 13.500L17 17l3.500-3.500'],
+  [{ type: 'log' }, 'Logbook', 'M6 4h12v16l-6-3.500L6 20zM9.500 9h5'],
+];
+
+function drawTabs() {
+  const here = view.type === 'near' || view.type === 'connect' || view.type === 'log' ? view.type : 'home';
+  if (!$('tabs').children.length)
+    $('tabs').append(...TABS.map(([to, label, path]) =>
+      el('button', { 'data-tab': to.type, onclick: () => (to.type === 'near' ? openNear() : open(to)) }, icon(path), label)));
+  for (const tab of $('tabs').children) tab.setAttribute('aria-current', String((tab as HTMLElement).dataset.tab === here));
+}
+
+/** Goes straight to the answer when the location is already known. */
+function openNear() {
+  open({ type: 'near' });
+  if (me) flyTo(me, 11);
 }
 
 function tool(label: string, path: string, action: () => void) {
@@ -794,8 +1212,9 @@ function locate() {
   navigator.geolocation.getCurrentPosition(
     ({ coords }) => {
       me = [coords.longitude, coords.latitude];
-      open({ type: 'home' });
-      flyTo(me, 10);
+      map.setMe(me);
+      applyTheme();
+      openNear();
     },
     () => toast('Location is off. Allow it in your browser to see trains near you.'),
     { timeout: 10000, maximumAge: 60000 },
@@ -807,22 +1226,34 @@ $('tools').append(
   tool('Show all of Germany', 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', () => { follow = false; if (view.type === 'train') render(); flyTo([10.4, 51.2], innerWidth < 800 ? 4.7 : 5.6); }),
 );
 $('menu').append(
-  tool('Switch light and dark', 'M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z', () => {
-    theme = theme === 'dark' ? 'light' : 'dark';
-    store('theme', theme);
-    document.documentElement.dataset.theme = theme;
-    tintBrowser();
-    void map.setTheme(theme);
+  tool('Switch day and night', '', () => {
+    mode = mode === 'auto' ? (theme === 'dark' ? 'light' : 'dark') : mode === themeNowAuto() ? 'auto' : themeNowAuto();
+    store('theme', mode);
+    toast(mode === 'auto' ? 'Day and night follow the sun.' : mode === 'dark' ? 'Always night.' : 'Always day.');
+    applyTheme();
   }),
   tool('About', 'M12 11v6M12 7h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', () => open({ type: 'about' })),
 );
+
+const themeNowAuto = (): Theme => (isDay(me ?? [10.4, 51.2], Date.now()) ? 'light' : 'dark');
+
+function applyTheme() {
+  const wanted = themeNow();
+  $('menu').firstElementChild?.replaceChildren(icon(mode === 'auto' ? 'M12 4a8 8 0 1 0 0 16zM12 4a8 8 0 0 1 0 16' : mode === 'dark' ? 'M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500z' : 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.500v2M12 19.500v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M5.300 18.700l1.400-1.400M17.300 6.700l1.400-1.400'));
+  if (wanted === theme) return;
+  theme = wanted;
+  document.documentElement.dataset.theme = theme;
+  tintBrowser();
+  void map.setTheme(theme);
+}
 
 /** Matches the phone's status bar to the panels. */
 function tintBrowser() {
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--panel').trim());
 }
 
-$('brand').append(trainLogo(APP_CARS));
+applyTheme();
+$('brand').append(logo(APP_NAME));
 $('brand').addEventListener('click', (event) => { event.preventDefault(); open({ type: 'home' }); });
 
 // Map buttons and credits sit on top of the panel, so they follow its height as it moves.
@@ -834,7 +1265,6 @@ tintBrowser();
 
 // On wide screens the panel covers the left, so the map starts further west to keep Germany in view.
 map = await TrainMap.create(theme, { center: innerWidth < 800 ? [10.4, 49.6] : [7.4, 51.2], zoom: innerWidth < 800 ? 4.7 : 5.6 });
-drawFilters();
 render();
 
 map.gl.on('style.load', () => { drawStations(); draw(); });
@@ -924,4 +1354,8 @@ setInterval(() => {
   const now = Date.now();
   if (!document.hidden && trains.some((t) => t.arr < now)) rebuild(now);
 }, 5000);
-setInterval(() => { if (view.type === 'train' || view.type === 'station') void loadDetail(); }, REFRESH);
+setInterval(() => {
+  applyTheme();
+  if (view.type !== 'home' && view.type !== 'about' && view.type !== 'near') void loadDetail();
+}, REFRESH);
+setInterval(() => { if (view.type === 'near' && me && !document.hidden) render(); }, 10_000);

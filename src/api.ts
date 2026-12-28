@@ -39,10 +39,10 @@ export const fetchSegments = (box: Box, zoom: number, precision: number, now: nu
 export const fetchTrip = (tripId: string, signal: AbortSignal) =>
   get<{ legs: Leg[] }>('v5/trip', { tripId, language: 'de' }, signal);
 
-export const fetchBoard = (stopId: string, arrivals: boolean, signal: AbortSignal) =>
+export const fetchBoard = (stopId: string, arrivals: boolean, signal: AbortSignal, from?: number) =>
   get<{ stopTimes: StopTime[]; place: { name: string; lat: number; lon: number } }>(
     'v5/stoptimes',
-    { stopId, n: '40', mode: RAIL, arriveBy: String(arrivals), direction: 'LATER', language: 'de' },
+    { stopId, n: '40', mode: RAIL, arriveBy: String(arrivals), direction: 'LATER', language: 'de', ...(from ? { time: new Date(from).toISOString() } : {}) },
     signal,
   );
 

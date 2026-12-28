@@ -2,6 +2,7 @@ import { Map as MapLibre, setWorkerCount, setWorkerUrl, type ExpressionSpecifica
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Feature, FeatureCollection } from 'geojson';
 import { bodyOf, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
+import { type Sight } from './extras.ts';
 import outline from './germany.json';
 
 // Without this the bundled site has no worker file, and the map stays blank.
@@ -161,6 +162,7 @@ export class TrainMap {
   private ready = false;
   private route: LngLat[] = [];
   private stops: Place[] = [];
+  private me: LngLat | null = null;
 
   static async create(theme: Theme, view: { center: LngLat; zoom: number }): Promise<TrainMap> {
     return new TrainMap(theme, await loadStyle(theme), view);
@@ -199,7 +201,7 @@ export class TrainMap {
     const c = COLORS[this.theme];
     for (const key of ['ontime', 'late', 'verylate', 'unknown'] as const)
       if (!gl.hasImage(key)) gl.addImage(key, nose(c[key], c.edge, c.edge), { pixelRatio: 2 });
-    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'picked', 'ghost']) gl.addSource(id, { type: 'geojson', data: empty });
+    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'picked', 'ghost', 'me']) gl.addSource(id, { type: 'geojson', data: empty });
 
     gl.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': c.route, 'line-width': 4, 'line-opacity': 0.75 } });
     gl.addLayer({ id: 'stations', type: 'circle', source: 'stations', minzoom: 7, paint: { 'circle-radius': 4, 'circle-color': c.edge, 'circle-stroke-color': c.text, 'circle-stroke-width': 1.5 } });
@@ -258,8 +260,10 @@ export class TrainMap {
       paint: { 'text-color': c.text, 'text-halo-color': c.edge, 'text-halo-width': 1.6 },
     });
     gl.addLayer({ id: 'ghost', type: 'circle', source: 'ghost', paint: { 'circle-radius': 9, 'circle-color': c.pick, 'circle-stroke-color': c.text, 'circle-stroke-width': 3 } });
+    gl.addLayer({ id: 'me', type: 'circle', source: 'me', paint: { 'circle-radius': 7, 'circle-color': c.text, 'circle-stroke-color': c.edge, 'circle-stroke-width': 3 } });
     this.ready = true;
     this.setRoute(this.route, this.stops);
+    this.setMe(this.me);
   }
 
   private set(id: string, data: FeatureCollection) {
@@ -297,6 +301,29 @@ export class TrainMap {
   /** Where the selected train will be at the time chosen on the slider. */
   setGhost(at: LngLat | null) {
     this.set('ghost', at ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: at } }] } : empty);
+  }
+
+  setMe(at: LngLat | null) {
+    this.me = at;
+    this.set('me', at ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: at } }] } : empty);
+  }
+
+  /** Towns and named water in the map tiles already loaded, for the view from the window. */
+  sights(): Sight[] {
+    const tiles = Object.entries(this.gl.getStyle()?.sources ?? {}).find(([, s]) => s.type === 'vector')?.[0];
+    if (!tiles) return [];
+    const read = (layer: string, kind: Sight['kind'], keep: (p: Record<string, unknown>) => boolean) =>
+      this.gl.querySourceFeatures(tiles, { sourceLayer: layer }).filter((f) => f.properties.name && keep(f.properties)).flatMap((f) => {
+        const g = f.geometry;
+        const name = String(f.properties['name:de'] ?? f.properties.name);
+        const spots = g.type === 'Point' ? [g.coordinates] : g.type === 'LineString' ? g.coordinates : g.type === 'MultiLineString' ? g.coordinates.flat() : [];
+        return spots.map((at) => ({ name, kind, at: at as LngLat }));
+      });
+    return [
+      ...read('place', 'town', (p) => /^(city|town|village|suburb)$/.test(String(p.class))),
+      ...read('waterway', 'water', (p) => /^(river|canal)$/.test(String(p.class))),
+      ...read('water_name', 'water', () => true),
+    ];
   }
 
   /** Nearest train or station under a finger-sized area. */

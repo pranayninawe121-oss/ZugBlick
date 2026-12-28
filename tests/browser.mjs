@@ -6,7 +6,8 @@ import { preview } from 'vite';
 
 const C = { 'Berlin Hbf': [52.525, 13.369], 'Hamburg Hbf': [53.553, 10.007], 'München Hbf': [48.14, 11.558], 'Köln Hbf': [50.943, 6.959], 'Frankfurt (Main) Hbf': [50.107, 8.663], 'Leipzig Hbf': [51.345, 12.382], 'Hannover Hauptbahnhof': [52.377, 9.741], 'Stuttgart Hbf': [48.784, 9.182], 'Nürnberg Hbf': [49.446, 11.082], 'Dresden Hauptbahnhof': [51.04, 13.732], 'Erfurt Hbf': [50.972, 11.038], 'S Potsdam Hauptbahnhof': [52.3915, 13.0667], 'Magdeburg Hbf': [52.1305, 11.627], 'Würzburg Hbf': [49.802, 9.936], 'Dortmund Hbf': [51.518, 7.459], 'Karlsruhe Hbf': [48.994, 8.4] };
 const names = Object.keys(C);
-const iso = (min) => new Date(Date.now() + min * 60000).toISOString();
+const BASE = Math.floor(Date.now() / 1000) * 1000;
+const iso = (min) => new Date(BASE + min * 60000).toISOString();
 const spot = (name, extra = {}) => ({ name, stopId: `de-DELFI_${name}`, lat: C[name][0], lon: C[name][1], ...extra });
 function encode(points, precision) {
   let out = '', prev = [0, 0];
@@ -47,6 +48,11 @@ function trip() {
   const stops = route.map((n, i) => spot(n, { ...live, ...(i && { arrival: iso(plan[i]), scheduledArrival: iso(plan[i] - 26) }), ...(i < 5 && { departure: iso(plan[i] + 2), scheduledDeparture: iso(plan[i] + 2 - 26) }), scheduledTrack: '7', track: i === 5 ? '11' : '7', cancelled: i === 1 }));
   return { legs: [{ mode: 'HIGHSPEED_RAIL', from: stops[0], to: stops[5], intermediateStops: stops.slice(1, 5), realTime: true, agencyName: 'DB Fernverkehr AG', displayName: 'ICE 641', cancelled: false, legGeometry: { points: encode(route.map((n) => C[n]), 6), precision: 6 }, alerts: [{ headerText: 'Repairs on the line <b>near Hannover</b>' }] }] };
 }
+function second() {
+  const live = { arrivalTimestampReason: 'PREDICTED', departureTimestampReason: 'PREDICTED' };
+  const from = spot('Berlin Hbf', { ...live, departure: iso(36), scheduledDeparture: iso(36), track: '14', scheduledTrack: '11' });
+  return { legs: [{ mode: 'REGIONAL_RAIL', from, to: spot('S Potsdam Hauptbahnhof', { ...live, arrival: iso(70), scheduledArrival: iso(70) }), intermediateStops: [], realTime: true, agencyName: 'ODEG', displayName: 'RE1' }] };
+}
 function boardRows(q) {
   const row = (tripId, displayName, mode, to, min, delay, extra = {}) => ({ place: spot('Berlin Hbf', { departure: iso(min + delay), scheduledDeparture: iso(min), arrival: iso(min + delay), scheduledArrival: iso(min), departureTimestampReason: 'PREDICTED', arrivalTimestampReason: 'PREDICTED', track: '11', scheduledTrack: '11' }), mode, realTime: true, headsign: to, tripFrom: spot('Hamburg Hbf'), tripTo: spot('Köln Hbf'), agencyName: 'DB', tripId, tripShortName: tripId, displayName, cancelled: false, tripCancelled: false, ...extra });
   const rows = [row('a', 'ICE 641', 'HIGHSPEED_RAIL', 'S Ostbahnhof (Berlin)', 3, 26), row('b', 'RE1', 'REGIONAL_RAIL', 'Frankfurt (Oder), Bahnhof', 8, 0), row('c', 'IC 2015', 'LONG_DISTANCE', 'Dresden Hauptbahnhof', 14, 0, { cancelled: true, tripCancelled: true }), row('d', 'S5', 'SUBURBAN', 'Westkreuz', 16, 2)];
@@ -79,6 +85,7 @@ const MAP_STYLE = {
 
 async function start(size, hash = '') {
   const context = await browser.newContext({ viewport: size, deviceScaleFactor: shots ? 2 : 1, hasTouch: size.width < 500, colorScheme: size.width < 500 ? 'light' : 'dark', geolocation: { longitude: 13.2, latitude: 52.45 }, permissions: ['geolocation'] });
+  await context.addInitScript((theme) => { if (!localStorage.getItem('theme')) localStorage.setItem('theme', theme); }, size.width < 500 ? 'light' : 'dark');
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -90,7 +97,7 @@ async function start(size, hash = '') {
     if (url.host !== 'api.transitous.org') return route.abort();
     seen.push(url.pathname + url.search);
     if (down) return route.fulfill({ status: 503, body: 'down' });
-    const json = url.pathname.endsWith('/map/trips') ? segments(q) : url.pathname.endsWith('/trip') ? trip() : url.pathname.endsWith('/stoptimes') ? boardRows(q)
+    const json = url.pathname.endsWith('/map/trips') ? segments(q) : url.pathname.endsWith('/trip') ? (q.get('tripId') === 'b' ? second() : trip()) : url.pathname.endsWith('/stoptimes') ? boardRows(q)
       : [{ type: 'STOP', name: 'Berlin Hbf', id: 'de-DELFI_Berlin Hbf', lat: 52.525, lon: 13.369, country: 'DE', modes: ['HIGHSPEED_RAIL'], areas: [{ name: 'Berlin', default: true }] }, { type: 'STOP', name: 'Hauptbahnhof Süd', id: 'x', lat: 48.14, lon: 11.55, country: 'DE', modes: ['SUBURBAN'], areas: [{ name: 'München', default: true }] }, { type: 'STOP', name: 'Bus only', id: 'y', lat: 1, lon: 1, country: 'DE', modes: ['BUS'] }];
     return route.fulfill({ json, headers: { 'access-control-allow-origin': '*' } });
   });
@@ -153,10 +160,54 @@ try {
 
     await page.goBack();
     await text(/Next stop Potsdam Hbf/);
+
+    // Share an arrival, log the trip, guess the delay, then check a connection.
+    await page.evaluate(() => { navigator.share = async (data) => { window.sharedLink = data; }; });
+    const kit = (name) => page.locator('.kit').getByRole('button', { name });
+    await kit('Share').click();
+    await text('Where do you get off?');
+    await page.waitForTimeout(400);
+    await shot(`${label}-share`);
+    await page.locator('.form .row', { hasText: 'Berlin Hbf' }).click();
+    const link = await page.evaluate(() => window.sharedLink);
+    assert.match(link.text, /I'm on ICE 641, arriving at Berlin Hbf at \d\d:\d\d \(26 min late\)/);
+    assert.match(link.url, /to=Berlin\+Hbf/);
+    await kit('Log').click();
+    await page.getByLabel('Got on at').selectOption('Hannover Hbf');
+    await shot(`${label}-log-form`);
+    await page.getByRole('button', { name: 'Add trip' }).click();
+    await kit('Guess').click();
+    await page.getByRole('button', { name: '5 more' }).click();
+    await shot(`${label}-guess`);
+    await page.getByRole('button', { name: 'Lock in guess' }).click();
+    await text('Your guess: 10 min late');
+    await kit('Connect').click();
+    await text('Where do you change?');
+    await page.locator('#sheet .row', { hasText: 'Berlin Hbf' }).click();
+    await text('Which train next?');
+    assert.ok(seen.some((u) => u.includes('stoptimes') && u.includes('time=')), 'asks for trains after arrival');
+    await page.locator('#sheet .row', { hasText: 'RE 1' }).click();
+    await text('Tight');
+    await text('4 min to change');
+    await shot(`${label}-connect`);
+    await page.locator('[data-tab=log]').click();
+    await text('km travelled');
+    await text('Hannover Hbf to Berlin Hbf');
+    await shot(`${label}-logbook`);
+    await page.locator('[data-tab=connect]').click();
+    await text('ICE 641 to RE 1');
+    await page.goto(link.url);
+    await page.reload();
+    await text('Arrives at Berlin Hbf');
+    await page.waitForTimeout(1500);
+    await shot(`${label}-arrival`);
     await page.getByRole('button', { name: 'Close' }).click();
     await page.getByRole('button', { name: 'Trains near me' }).click();
     await text('Near you');
     await text('RE 1');
+    await page.waitForTimeout(1200);
+    await shot(`${label}-near`);
+    await page.locator('[data-tab=home]').click();
     await page.getByRole('button', { name: 'About', exact: true }).click();
     await text('It is an independent project');
     await shot(`${label}-about`);
