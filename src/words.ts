@@ -41,7 +41,7 @@ export const DE: Record<string, string> = {
   '{n} trains': '{n} Züge', 'In Germany now. {n}% on time.': 'Gerade in Deutschland. {n} % pünktlich.', 'Around this area now. {n}% on time.': 'Gerade in dieser Gegend. {n} % pünktlich.',
   'The live service is not answering. Trying again soon.': 'Der Live-Dienst antwortet nicht. Gleich neuer Versuch.', 'Saved': 'Gemerkt', 'Most delayed now': 'Gerade am spätesten',
   'This view shows long-distance trains. Zoom in for regional trains and S-Bahn.': 'Diese Ansicht zeigt Fernzüge. Zoome heran für Regionalzüge und S-Bahnen.',
-  'Updated {time}. Positions are estimated from stop times, not GPS.': 'Stand {time}. Positionen sind aus den Haltezeiten geschätzt, nicht per GPS.', 'by {name}': 'von {name}',
+  'Updated {time}. Positions are estimated from stop times, not GPS.': 'Stand {time}. Positionen sind aus den Haltezeiten geschätzt, nicht per GPS.',
   '6 to 19 min': '6 bis 19 Min.', '20 min or more': '20 Min. und mehr', 'Show trains by delay': 'Züge nach Verspätung zeigen', 'Departures': 'Abfahrten', 'Arrivals': 'Ankünfte', 'Not on the map': 'Nicht auf der Karte',
   '{name} is not running right now.': '{name} fährt gerade nicht.', 'Show all of Germany to look for this train.': 'Zeige ganz Deutschland, um diesen Zug zu suchen.',
   'On time on {n} of the {days} days you looked': 'An {n} von {days} Tagen pünktlich, an denen du geschaut hast',

@@ -26,15 +26,10 @@ function emblem(): SVGElement {
     draw('path', { d: WINDOWS, 'clip-path': 'url(#train-disc)' }));
 }
 
-/** `byline` stands in small letters under the name. */
-export function logo(byline: string): HTMLElement {
+export function logo(): HTMLElement {
   const root = document.createElement('span');
   root.className = 'logo';
   root.ariaHidden = 'true';
-  const text = document.createElement('span');
-  const by = document.createElement('small');
-  by.textContent = byline;
-  text.append(draw('svg', { viewBox: '2 -76 369 98', class: 'wordmark' }, draw('path', { d: NAME })), by);
-  root.append(emblem(), text);
+  root.append(emblem(), draw('svg', { viewBox: '2 -76 369 98', class: 'wordmark' }, draw('path', { d: NAME })));
   return root;
 }
