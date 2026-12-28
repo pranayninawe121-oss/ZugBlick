@@ -751,6 +751,7 @@ function trainView(id: string, name: string): Child[] {
   out.push(el('div', { class: 'body flush' },
     !dead && arrivalCard(stops),
     el('p', { class: 'now fixed' }, line, ' ', !dead && badge(delay)),
+    pastLine(name, stops),
     el('div', { class: 'actions' },
       el('button', { class: 'main', onclick: startRide }, icon('M5 4l15 8-15 8z'), 'Ride along')),
     trainTools(),
@@ -782,18 +783,44 @@ function arrivalCard(stops: Place[]): Child {
 }
 
 /** How often this train has been late, at the shared stop or else at the end of the line. */
-function pastCard(name: string, stops: Place[]): Child {
+function findPast(name: string, stops: Place[]) {
   if (!pastData || view.type !== 'train') return null;
-  const wanted = view.to ?? [...stops].reverse().map((s) => stationName(s.name)).find((s) => pastAt(pastData!, name, s));
-  const past = wanted && pastAt(pastData, name, wanted);
-  if (!past) return null;
+  const names = [...stops].reverse().map((s) => stationName(s.name));
+  for (const stop of view.to ? [view.to, ...names] : names) {
+    const past = pastAt(pastData, name, stop);
+    if (past) return { stop, past };
+  }
+  return null;
+}
+
+/** The answer in one line near the top, where it is seen without scrolling. */
+function pastLine(name: string, stops: Place[]): Child {
+  if (!pastData) return null;
+  const found = findPast(name, stops);
+  if (!found) {
+    const long = /^(ICE|IC|EC|ECE|RJX?|NJ|EN|FLX|TGV|THA|EST)\s*\d/.test(name);
+    return el('p', { class: 'pastline none' }, long ? 'No past punctuality for this train yet.' : 'Past punctuality covers ICE, IC and other long-distance trains only.');
+  }
+  const { stop, past } = found;
+  return el('button', { class: 'pastline', onclick: () => {
+    if (innerWidth < 800) size = 'tall';
+    form = null;
+    render();
+    document.querySelector('.past')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  } }, el('span', {}, el('b', {}, `Late ${past.share}% of the time`), ` at ${stop}`), icon('M9 6l6 6-6 6'));
+}
+
+function pastCard(name: string, stops: Place[]): Child {
+  const found = findPast(name, stops);
+  if (!found || !pastData) return null;
+  const { stop: wanted, past } = found;
   const month = new Intl.DateTimeFormat('en-GB', { month: 'long', timeZone: 'UTC' });
   const from = month.format(Date.parse(pastData.from));
   const to = month.format(Date.parse(pastData.to));
   const part = (count: number, status: Status) => count > 0 && el('span', { class: status, style: `flex-grow:${count}` });
   const min = (n: number) => (n > 0 ? `${n} min late` : 'on time');
   return el('section', { class: 'past' },
-    el('h2', {}, `Late ${past.share}% of the time`),
+    el('h2', {}, 'How punctual is it usually?'),
     el('p', {}, `At ${wanted}, on ${past.days} days ${from === to ? `in ${from}` : `from ${from} to ${to}`}.`),
     el('div', { class: 'bar', 'aria-hidden': 'true' }, part(past.ran - past.late, 'ontime'), part(past.late, 'late'), part(past.cancelled, 'verylate')),
     el('ul', {},

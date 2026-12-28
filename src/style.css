@@ -197,6 +197,10 @@ select { font: inherit; font-size: 1rem; font-weight: 560; color: var(--ink); ba
 .drop svg { width: 16px; height: 16px; }
 
 /* ------------------------------------------------ past punctuality */
+.pastline { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: calc(100% - 40px); margin: 10px 20px 0; padding: 0 12px 0 14px; min-height: 46px; border-radius: 12px; background: var(--field); text-align: left; }
+.pastline svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.pastline b { font-weight: 680; }
+.body .pastline.none { color: var(--muted); font-size: .94rem; line-height: 1.35; padding: 8px 14px; }
 .past { padding: 4px 20px 16px; border-bottom: 1px solid var(--hair); }
 .body .past h2 { margin: 14px 0 2px; font-size: 1.3rem; font-weight: 720; font-stretch: 112%; letter-spacing: -.02em; }
 .past p { margin: 0; line-height: 1.45; } .past h2 + p { color: var(--muted); }

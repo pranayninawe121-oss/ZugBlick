@@ -123,7 +123,10 @@ try {
     await text('Stop cancelled');
     await text('Platform 11, not 7');
     await text('Repairs on the line <b>near Hannover</b>');
-    await text('Late 60% of the time');
+    const line = page.getByRole('button', { name: 'Late 60% of the time at Berlin Hbf' });
+    assert.ok(await line.isVisible(), 'the past is summed up near the top');
+    const spot = await line.boundingBox();
+    assert.ok(spot.y + spot.height < size.height - 60, 'and seen without scrolling');
     await text('At Berlin Hbf, on 80 days from September to November.');
     await page.waitForTimeout(1500);
     await shot(`${label}-train`);
