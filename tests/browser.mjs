@@ -1,6 +1,7 @@
 // Runs the built site against a stand-in for Transitous. Never call the live service from tests.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
+import { crc32, deflateSync } from 'node:zlib';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
@@ -26,6 +27,18 @@ function curve(a, b, precision) {
 const DELAYS = [0, 2, 26, 8, 0, 1, 47, 3, 12, 0, 0, 5];
 let down = false;
 const HUBS = { 'Berlin Hbf': [13.3695, 52.5256], 'Hamburg Hbf': [10.0069, 53.5527], 'Hannover Hbf': [9.741, 52.3768], 'Köln Hbf': [6.9587, 50.943], 'Frankfurt (Main) Hbf': [8.6638, 50.1071], 'Leipzig Hbf': [12.382, 51.3455], 'Stuttgart Hbf': [9.1833, 48.7852], 'München Hbf': [11.5576, 48.1406] };
+/** A made-up piece of hilly ground, in the format of the real height tiles. */
+function hills() {
+  const n = 512, raw = Buffer.alloc(n * (n * 3 + 1));
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const m = 32768 + 700 + 180 * Math.sin((x / n) * Math.PI * 4) * Math.cos((y / n) * Math.PI * 4), at = y * (n * 3 + 1) + 1 + x * 3;
+    raw[at] = m >> 8; raw[at + 1] = m & 255; raw[at + 2] = (m % 1) * 256;
+  }
+  const chunk = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8); out.writeUInt32BE(data.length); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4); return out; };
+  const head = Buffer.alloc(13); head.writeUInt32BE(n, 0); head.writeUInt32BE(n, 4); head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+const GROUND = hills();
 const seen = [];
 const asked = [];
 // A grey tile stands in for photos and railway lines.
@@ -110,6 +123,7 @@ async function start(size, hash = '') {
     if (STYLE && url.pathname.startsWith('/styles/')) return route.fulfill({ json: STYLE, headers: { 'access-control-allow-origin': '*' } });
     if (url.host !== 'api.transitous.org') {
       asked.push(url.href);
+      if (/mapterhorn/.test(url.host)) return route.fulfill({ body: GROUND, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
       if (/eox|openrailwaymap/.test(url.host)) return route.fulfill({ body: TILE, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
       return route.abort();
     }
@@ -268,6 +282,35 @@ try {
       await shot(`${label}-map-${name.toLowerCase()}`);
       assert.ok(await page.locator('#maps').isHidden());
     }
+
+    // 3D raises the ground on any map type, survives a change of type, and switches off again.
+    const depth = page.getByRole('button', { name: '3D map' });
+    const grounds = asked.filter((u) => u.includes('mapterhorn')).length;
+    await depth.click();
+    assert.equal(await depth.getAttribute('aria-pressed'), 'true');
+    await page.waitForTimeout(2500);
+    assert.ok(asked.filter((u) => u.includes('mapterhorn')).length >= grounds, 'asks for heights');
+    await page.getByRole('button', { name: 'Map type' }).click();
+    await page.getByRole('radio', { name: 'Terrain' }).click();
+    await page.waitForTimeout(2500);
+    await shot(`${label}-3d-far`);
+    await page.locator('#sheet .row', { hasText: 'ICE 641' }).first().click();
+    await text(/Next stop Potsdam Hbf/);
+    await page.waitForTimeout(3000);
+    await shot(`${label}-3d-near`);
+    if (size.width < 500) { // A big window is too slow to ride through without a graphics card.
+      await page.getByRole('button', { name: 'Ride along' }).click();
+      await page.waitForTimeout(4500);
+      await shot(`${label}-3d-ride`);
+      await page.getByRole('button', { name: 'Leave ride' }).click();
+      await page.waitForTimeout(1200);
+    }
+    await depth.click();
+    await page.getByRole('button', { name: 'Map type' }).click();
+    await page.getByRole('radio', { name: 'Simple' }).click();
+    await page.getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('button', { name: 'Show all of Germany' }).click();
+    await page.waitForTimeout(1500);
 
     await text('Saved');
     assert.ok(await page.locator('#sheet .row', { hasText: 'ICE 641' }).count() >= 2, 'the saved train is listed');

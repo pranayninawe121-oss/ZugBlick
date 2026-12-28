@@ -1,7 +1,7 @@
 import { Map as MapLibre, setWorkerCount, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource, type StyleSpecification } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Feature, FeatureCollection } from 'geojson';
-import { bodyOf, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
+import { bodyOf, km, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
 import { type Sight } from './extras.ts';
 import outline from './germany.json';
 
@@ -133,6 +133,10 @@ function restyle(style: StyleSpecification, theme: Theme): StyleSpecification {
   return { ...style, layers, sky: skyOf(theme) };
 }
 
+/** Tilt of the 3D view, and how much taller than life its hills are, so they show from far away. */
+export const TILT = 58;
+const RISE = 1.5;
+
 /** Adds photos, railway lines or hills to the base map, under its labels. */
 function dress(style: StyleSpecification, kind: MapKind, theme: Theme): StyleSpecification {
   if (kind === 'simple' || kind === 'streets') return style;
@@ -140,8 +144,9 @@ function dress(style: StyleSpecification, kind: MapKind, theme: Theme): StyleSpe
   const insert = (index: number, layer: StyleSpecification['layers'][number]) => layers.splice(index < 0 ? layers.length : index, 0, layer);
   if (kind === 'satellite') {
     // Keep only what the photo cannot show: names, borders and the tracks.
-    const kept = layers.filter((l) => l.type === 'background' || l.type === 'symbol' || l.id === 'tracks' || l.id === 'edge' || /^boundary/.test(l.id));
-    layers.splice(0, layers.length, ...kept.map((l) => (l.id === 'tracks' ? { ...l, paint: { ...l.paint, 'line-color': '#ffffff', 'line-opacity': 0.75 } } as typeof l : l)));
+    const kept = layers.filter((l) => l.type === 'background' || l.type === 'symbol' || l.id === 'tracks' || l.id === 'towers' || l.id === 'edge' || /^boundary/.test(l.id));
+    layers.splice(0, layers.length, ...kept.map((l) => (l.id === 'tracks' ? { ...l, paint: { ...l.paint, 'line-color': '#ffffff', 'line-opacity': 0.75 } } as typeof l
+      : l.id === 'towers' ? { ...l, paint: { ...l.paint, 'fill-extrusion-color': '#d5dae4', 'fill-extrusion-opacity': 0.65 } } as typeof l : l)));
     insert(1, { id: 'photo', type: 'raster', source: 'extra' });
   } else if (kind === 'railway') {
     const plain = layers.findIndex((l) => l.id === 'tracks');
@@ -278,10 +283,10 @@ function alarm(fill: string, edge: string): ImageData {
 /** Drawn length in pixels at a zoom, and real length in km, whichever is longer on screen. */
 const PIXELS = { long: 1, regional: 0.75, suburban: 0.6 };
 const REAL = { long: 0.35, regional: 0.15, suburban: 0.12 };
+const kmPerPixel = (zoom: number) => (78.27 * Math.cos((51 * Math.PI) / 180)) / 2 ** zoom;
 function trainLength(kind: Train['kind'], zoom: number): number {
   const px = Math.min(44, 11 + Math.max(0, zoom - 5) * 6) * PIXELS[kind];
-  const kmPerPixel = (78.27 * Math.cos((51 * Math.PI) / 180)) / 2 ** zoom;
-  return Math.max(px * kmPerPixel, REAL[kind]);
+  return Math.max(px * kmPerPixel(zoom), REAL[kind]);
 }
 
 export interface HubMark { id: string; name: string; at: LngLat; level: 'heavy' | 'some' | 'fine'; count: number }
@@ -291,6 +296,7 @@ export class TrainMap {
   private theme: Theme;
   private ready = false;
   private turn = 0;
+  private deep = false;
   private route: LngLat[] = [];
   private stops: Place[] = [];
   private me: LngLat | null = null;
@@ -311,15 +317,39 @@ export class TrainMap {
       maxZoom: 17,
       maxPitch: 70,
       dragRotate: false,
-      pitchWithRotate: false,
       attributionControl: {
         compact: false,
         customAttribution:
           'Trains: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous</a>',
       },
     });
-    this.gl.touchZoomRotate.disableRotation();
+    this.steer(false);
     this.gl.on('style.load', () => this.addLayers());
+  }
+
+  /** Turning and tilting by hand only makes sense in 3D. */
+  private steer(on: boolean) {
+    for (const hand of [this.gl.dragRotate, this.gl.touchPitch]) on ? hand.enable() : hand.disable();
+    on ? this.gl.touchZoomRotate.enableRotation() : this.gl.touchZoomRotate.disableRotation();
+  }
+
+  private raise() {
+    const gl = this.gl;
+    if (this.deep && !gl.getSource('ground')) gl.addSource('ground', EXTRA.terrain);
+    gl.setTerrain(this.deep ? { source: 'ground', exaggeration: RISE } : null);
+    // Icons float a little above steep ground. In 3D the whole train is painted onto it instead.
+    for (const id of ['case', 'bodies', 'roof']) gl.setLayoutProperty(id, 'line-cap', this.deep ? 'round' : 'butt');
+    for (const id of ['trains', 'rears']) gl.setPaintProperty(id, 'icon-opacity', this.deep ? 0 : 1);
+    gl.setLayoutProperty('screens', 'visibility', this.deep ? 'visible' : 'none');
+  }
+
+  /** Real hills and a tilted view, on whatever map type is showing. */
+  setDepth(on: boolean, move = true) {
+    this.deep = on;
+    this.steer(on);
+    if (this.ready) this.raise();
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (move) this.gl.easeTo({ pitch: on ? TILT : 0, bearing: on ? this.gl.getBearing() : 0, duration: calm ? 0 : 1100 });
   }
 
   /** Changes the background. A slow answer to an earlier choice never replaces a later one. */
@@ -343,7 +373,7 @@ export class TrainMap {
           if (!gl.hasImage(id)) gl.addImage(id, cab(c[key], c.edge, front, long), { pixelRatio: RATIO });
         }
     if (!gl.hasImage('alarm')) gl.addImage('alarm', alarm(c.verylate, c.edge), { pixelRatio: RATIO });
-    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'rears', 'picked', 'ghost', 'me', 'hubs']) gl.addSource(id, { type: 'geojson', data: empty });
+    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'rears', 'screens', 'picked', 'ghost', 'me', 'hubs']) gl.addSource(id, { type: 'geojson', data: empty });
 
     gl.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': c.route, 'line-width': 4, 'line-opacity': 0.75 } });
     gl.addLayer({ id: 'stations', type: 'circle', source: 'stations', minzoom: 7, paint: { 'circle-radius': 4, 'circle-color': c.edge, 'circle-stroke-color': c.text, 'circle-stroke-width': 1.5 } });
@@ -366,6 +396,7 @@ export class TrainMap {
     gl.addLayer({ id: 'roof', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': status((hex) => shade(hex, 0.32)), 'line-width': scaled(0.62), 'line-blur': scaled(0.26) } });
     // Joins between carriages, once there is room to see them.
     gl.addLayer({ id: 'joins', type: 'line', source: 'bodies', minzoom: 8, layout: sorted, paint: { 'line-color': c.edge, 'line-width': scaled(1), 'line-dasharray': [0.14, 1.9], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0, 9, 0.9] } });
+    gl.addLayer({ id: 'screens', type: 'line', source: 'screens', layout: { visibility: 'none', 'line-cap': 'round', 'line-sort-key': ['get', 'delay'] }, paint: { 'line-color': '#0a0e18', 'line-width': scaled(0.6) } });
     const end = (id: string, source: string, side: string): Parameters<MapLibre['addLayer']>[0] => ({
       id,
       type: 'symbol',
@@ -406,6 +437,7 @@ export class TrainMap {
     gl.addLayer({ id: 'hubcount', type: 'symbol', source: 'hubs', layout: { 'text-field': ['get', 'count'], 'text-font': ['Noto Sans Bold'], 'text-size': 13, 'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': this.theme === 'dark' ? '#0b0f19' : '#ffffff' } });
     gl.addLayer({ id: 'me', type: 'circle', source: 'me', paint: { 'circle-radius': 7, 'circle-color': c.text, 'circle-stroke-color': c.edge, 'circle-stroke-width': 3 } });
     this.ready = true;
+    this.raise();
     this.setRoute(this.route, this.stops);
     this.setMe(this.me);
     this.setHubs(this.hubs);
@@ -432,15 +464,26 @@ export class TrainMap {
     const bodies: Feature[] = [];
     const heads: Feature[] = [];
     const rears: Feature[] = [];
+    const screens: Feature[] = [];
     for (const t of trains) {
-      const line = bodyOf(t, now, trainLength(t.kind, zoom));
+      const length = trainLength(t.kind, zoom);
+      const line = bodyOf(t, now, length);
       const head = line[line.length - 1];
       const properties = { id: t.id, name: t.name, status: statusOf(t.delay), shape: t.kind === 'long' ? 'long' : 'short', bearing: bearingOf(line[line.length - 2], head) ?? positionOf(t, now).bearing, delay: t.delay ?? -100, picked: t.id === pickedId };
       bodies.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } });
       heads.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: head } });
+      if (this.deep) {
+        // The windscreen: a short dark stretch just behind the front.
+        const [a, b] = [line[line.length - 2], head];
+        const span = Math.max(km(a, b), 1e-6);
+        const back = (d: number): LngLat => { const f = Math.min(1, d / span); return [b[0] + (a[0] - b[0]) * f, b[1] + (a[1] - b[1]) * f]; };
+        const width = kmPerPixel(zoom) * Math.min(12, 5.2 + Math.max(0, zoom - 5) * 0.65);
+        screens.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: [back(width * 0.1), back(width * 0.45)] } });
+      }
       rears.push({ type: 'Feature', properties: { ...properties, bearing: bearingOf(line[1], line[0]) ?? properties.bearing + 180 }, geometry: { type: 'Point', coordinates: line[0] } });
     }
     this.set('bodies', { type: 'FeatureCollection', features: bodies });
+    if (this.deep) this.set('screens', { type: 'FeatureCollection', features: screens });
     this.set('rears', { type: 'FeatureCollection', features: rears });
     this.set('trains', { type: 'FeatureCollection', features: heads });
     this.set('picked', alone ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: alone } }] } : empty);

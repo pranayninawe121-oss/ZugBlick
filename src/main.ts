@@ -5,7 +5,7 @@ import { ApiError, fetchBoard, fetchHub, fetchSegments, fetchStations, fetchTrip
 import { HUBS, once, pickHub, platformChange, report, troubleCount, type HubReport, type Level } from './disruptions.ts';
 import { flaps } from './flaps.ts';
 import outline from './germany.json';
-import { MAPS, TrainMap, type MapKind, type Theme } from './map.ts';
+import { MAPS, TILT, TrainMap, type MapKind, type Theme } from './map.ts';
 import {
   connection, describeView, findStop, isDay, passing, points, record, remember, totals, tripKm, TIGHT,
   type Guess, type LogEntry, type Seen, type Verdict,
@@ -117,6 +117,7 @@ const themeNow = (): Theme => (mode !== 'auto' ? mode : isDay(me ?? [10.4, 51.2]
 let theme: Theme = themeNow();
 document.documentElement.dataset.theme = theme;
 let mapKind: MapKind = MAPS.find((k) => k === store('map')) ?? 'simple';
+let deep = store('depth') === 'on';
 document.documentElement.dataset.map = mapKind;
 
 const visible = () => {
@@ -180,7 +181,13 @@ function toast(message: string) {
 
 function viewBox(): Box {
   const b = map.gl.getBounds();
-  return { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() };
+  const box = { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() };
+  if (map.gl.getPitch() < 5) return box;
+  // A tilted view reaches far towards the horizon. Only ask for trains in the nearer part.
+  const { lng, lat } = map.gl.getCenter();
+  const across = ((Math.max(innerWidth, innerHeight) / 512) * 360) / 2 ** map.gl.getZoom();
+  const up = across * Math.cos((lat * Math.PI) / 180);
+  return { west: Math.max(box.west, lng - across), east: Math.min(box.east, lng + across), south: Math.max(box.south, lat - up), north: Math.min(box.north, lat + up) };
 }
 
 function rebuild(now: number) {
@@ -526,7 +533,7 @@ function stopRide() {
   size = 'half';
   render();
   map.gl.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
-  map.gl.easeTo({ pitch: 0, bearing: 0, zoom: 12, duration: 900 });
+  map.gl.easeTo({ pitch: deep ? TILT : 0, bearing: 0, zoom: 12, duration: 900 });
 }
 
 // ---------------------------------------------------------------- navigation
@@ -1386,7 +1393,7 @@ function drawTabs() {
 }
 
 function showGermany() {
-  flyTo([10.4, 51.2], innerWidth < 800 ? 4.7 : 5.6);
+  map.gl.easeTo({ center: [10.4, 51.2], zoom: innerWidth < 800 ? 4.7 : 5.6, bearing: 0, offset: offset(), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 900 });
 }
 
 /** Disruptions are about the whole country, so the map shows all of it. */
@@ -1406,6 +1413,16 @@ function tool(label: string, path: string, action: () => void) {
   button.append(icon(path));
   return button;
 }
+
+function toggleDepth() {
+  deep = !deep;
+  store('depth', deep ? 'on' : 'off');
+  depthButton.setAttribute('aria-pressed', String(deep));
+  map.setDepth(deep);
+  const turn = matchMedia('(hover: hover)').matches ? 'Right-click and drag to turn the map.' : 'Turn and tilt the map with two fingers.';
+  if (deep) toast(map.gl.getZoom() < 9 ? `Zoom in for hills and buildings. ${turn}` : turn);
+}
+const depthButton = el('button', { class: 'depth', 'aria-label': '3D map', title: '3D map', 'aria-pressed': deep, onclick: toggleDepth }, '3D');
 
 const MAP_NAMES: Record<MapKind, string> = { simple: 'Simple', satellite: 'Satellite', railway: 'Railway', terrain: 'Terrain', streets: 'Streets' };
 
@@ -1448,6 +1465,7 @@ function locate() {
 
 $('tools').append(
   tool('Map type', 'M12 3.500l9 5-9 5-9-5zM3.500 12.500l8.500 4.700 8.500-4.700M3.500 16.500l8.500 4.700 8.500-4.700', toggleMaps),
+  depthButton,
   tool('Trains near me', 'M12 2v4M12 18v4M2 12h4M18 12h4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z', locate),
   tool('Show all of Germany', 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', () => { follow = false; if (view.type === 'train') render(); showGermany(); }),
 );
@@ -1494,6 +1512,7 @@ tintBrowser();
 // On wide screens the panel covers the left, so the map starts further west to keep Germany in view.
 map = await TrainMap.create(theme, mapKind, { center: innerWidth < 800 ? [10.4, 49.6] : [7.4, 51.2], zoom: innerWidth < 800 ? 4.7 : 5.6 });
 render();
+if (deep) map.setDepth(true);
 
 map.gl.on('style.load', () => { drawStations(); draw(); });
 map.gl.on('moveend', moved);
@@ -1575,7 +1594,7 @@ if (start.type !== 'home') open(start, false);
 (function loop() {
   if (!document.hidden) draw();
   const zoom = map.gl.getZoom();
-  window.setTimeout(loop, ride ? 66 : zoom >= 12 ? 100 : zoom >= 10 ? 250 : 1000);
+  window.setTimeout(loop, ride ? (deep ? 150 : 66) : zoom >= 12 ? 100 : zoom >= 10 ? 250 : 1000);
 })();
 setInterval(() => {
   // A train that has reached its stop moves on to its next stretch without waiting for new data.

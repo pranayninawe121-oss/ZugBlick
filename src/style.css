@@ -108,6 +108,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 #tools { position: fixed; z-index: 2; right: 14px; bottom: calc(var(--sheet, 44dvh) + var(--bar) + 14px); display: grid; transition: transform .35s, opacity .2s; }
 #tools button + button { box-shadow: 0 -1px 0 var(--hair); border-radius: 0; }
 #tools button:last-child { border-radius: 0 0 14px 14px; }
+#tools .depth { font-size: .95rem; font-weight: 760; font-stretch: 112%; letter-spacing: -.02em; }
+#tools .depth[aria-pressed='true'] { background: var(--solid); color: var(--on-solid); }
 body:has(#sheet[data-size='tall']) #tools { opacity: 0; pointer-events: none; }
 @media (hover: hover) {
   #menu button:hover, #tools button:hover, .head button:hover { background: var(--field); }
