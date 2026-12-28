@@ -114,6 +114,8 @@ try {
     await text(/^In Germany now/);
     await page.waitForTimeout(1500);
     await shot(`${label}-home`);
+    await page.locator('.credit').scrollIntoViewIfNeeded();
+    await shot(`${label}-credit`);
 
     await page.fill('#query', 'ice641');
     assert.equal(await page.locator('#results .row').count(), 1, 'the two copies of ICE 641 are merged');
@@ -219,6 +221,7 @@ try {
     await page.locator('[data-tab=home]').click();
     await page.getByRole('button', { name: 'About', exact: true }).click();
     await text('It is an independent project');
+    await text('Created by Pranay Ninawe');
     await shot(`${label}-about`);
     await page.getByRole('button', { name: 'Close' }).click();
     await page.getByRole('button', { name: 'Show all of Germany' }).click();

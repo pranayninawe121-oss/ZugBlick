@@ -10,7 +10,7 @@ import {
   type Guess, type LogEntry, type Seen, type Verdict,
 } from './extras.ts';
 import { outdated, pastAt, type History } from './history.ts';
-import { APP_NAME } from './name.ts';
+import { APP_NAME, CREATED_BY } from './name.ts';
 import { logo } from './train.ts';
 import {
   buildTrains, contains, decodePolyline, headingOf, inside, km, speedOf, kindOf, mergeBoard, positionOf, progress, requestFor,
@@ -623,7 +623,8 @@ function homeView(): Child[] {
       el('div', {}, ...worst.map((t) => trainRow(t))),
       updated > 0 && map.gl.getZoom() < 7 &&
         el('p', { class: 'note' }, 'This view shows long-distance trains. Zoom in for regional trains and S-Bahn.'),
-      updated > 0 && el('p', { class: 'note' }, `Updated ${clock.format(updated)}. Positions are estimated from stop times, not GPS.`)),
+      updated > 0 && el('p', { class: 'note' }, `Updated ${clock.format(updated)}. Positions are estimated from stop times, not GPS.`),
+      el('p', { class: 'credit' }, 'Created by ', el('b', {}, CREATED_BY))),
   ];
 }
 
@@ -1115,6 +1116,7 @@ function aboutView(): Child[] {
     head('About', ''),
     el('div', { class: 'body' },
       el('p', {}, APP_NAME + ' shows passenger trains in Germany from DB and other operators. It is an independent project and has no connection to Deutsche Bahn.'),
+      el('p', { class: 'credit' }, 'Created by ', el('b', {}, CREATED_BY)),
       el('h2', {}, 'How to read the map'),
       el('p', {}, 'Each train is drawn on its track, front first. ',
         el('b', { class: 'ontime' }, 'Green'), ' is up to 5 minutes late. ',
