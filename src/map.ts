@@ -47,6 +47,11 @@ const COLORS = {
   dark: { ontime: '#4fcf9b', late: '#ffab3d', verylate: '#ff6a7e', unknown: '#8792a8', edge: '#0b0f19', text: '#f1f3f8', route: '#ffdf94', pick: '#ffdf94', rail: '#46526d', land: '#192031', water: '#0b0f19', green: '#1c2536', soft: '#26304a' },
 };
 
+const clock = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+/** Says that a train is standing at a stop, so it does not look stuck. */
+const standing = (t: Train, now: number) =>
+  now < t.dep ? `\n${say('At stop until {time}', { time: clock.format(t.dep) })}` : now > t.arr ? `\n${say('At stop')}` : '';
+
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] };
 
 /** Haze at the horizon, seen when riding along. */
@@ -449,7 +454,7 @@ export class TrainMap {
       type: 'symbol',
       source: 'trains',
       minzoom: 6.5,
-      layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.5], 'text-anchor': 'top', 'text-optional': true, 'symbol-sort-key': ['-', 0, ['get', 'delay']] },
+      layout: { 'text-field': ['format', ['get', 'name'], {}, ['get', 'note'], { 'font-scale': 0.88 }], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.5], 'text-anchor': 'top', 'text-optional': true, 'symbol-sort-key': ['-', 0, ['get', 'delay']] },
       paint: { 'text-color': c.text, 'text-halo-color': c.edge, 'text-halo-width': 1.6 },
     });
     gl.addLayer({ id: 'ghost', type: 'circle', source: 'ghost', paint: { 'circle-radius': 9, 'circle-color': c.pick, 'circle-stroke-color': c.text, 'circle-stroke-width': 3 } });
@@ -485,10 +490,10 @@ export class TrainMap {
   /** `alone` marks a train the map has not loaded, so it has no body to draw. */
   drawTrains(trains: Train[], now: number, pickedId: string | null, alone: LngLat | null, all = true) {
     // Solid trains move every frame. What the map draws itself, such as labels, takes longer, so it follows less often.
-    const clock = performance.now();
-    const paint = all || clock - this.painted > (this.deep ? 60 : 30);
+    const tick = performance.now();
+    const paint = all || tick - this.painted > (this.deep ? 60 : 30);
     if (!paint && !this.deep) return;
-    if (paint) this.painted = clock;
+    if (paint) this.painted = tick;
     const zoom = this.gl.getZoom();
     const bodies: Feature[] = [];
     const heads: Feature[] = [];
@@ -501,7 +506,7 @@ export class TrainMap {
       const length = trainLength(t.kind, zoom) * (this.deep ? Math.max(1, 1.9 - Math.max(0, zoom - 5) * 0.15) : 1);
       const line = bodyOf(t, now, length);
       const head = line[line.length - 1];
-      const properties = { id: t.id, name: t.name, status: statusOf(t.delay), shape: t.kind === 'long' ? 'long' : 'short', bearing: bearingOf(line[line.length - 2], head) ?? positionOf(t, now).bearing, delay: t.delay ?? -100, picked: t.id === pickedId };
+      const properties = { id: t.id, name: t.name, status: statusOf(t.delay), shape: t.kind === 'long' ? 'long' : 'short', bearing: bearingOf(line[line.length - 2], head) ?? positionOf(t, now).bearing, delay: t.delay ?? -100, picked: t.id === pickedId, note: zoom >= 11 ? standing(t, now) : '' };
       bodies.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } });
       heads.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: head } });
       if (this.deep)

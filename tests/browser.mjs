@@ -59,7 +59,8 @@ function segments(q) {
   };
   if (tracks) {
     const [from, to] = HAMBURG();
-    return [{ trips: [{ tripId: 't_de-DELFI_1271', displayName: 'ICE 1271' }], mode: 'HIGHSPEED_RAIL', from, to, departure: soon(-3), arrival: soon(3), scheduledDeparture: soon(-3), scheduledArrival: soon(3), realTime: true, polyline: encode(swing(0.006).map(([x, y]) => [y, x]), precision) }];
+    return [{ trips: [{ tripId: 't_de-DELFI_1271', displayName: 'ICE 1271' }], mode: 'HIGHSPEED_RAIL', from, to, departure: soon(-3), arrival: soon(3), scheduledDeparture: soon(-3), scheduledArrival: soon(3), realTime: true, polyline: encode(swing(0.006).map(([x, y]) => [y, x]), precision) },
+      { trips: [{ tripId: 't_de-DELFI_70', displayName: 'RE70' }], mode: 'REGIONAL_RAIL', from, to, departure: soon(2), arrival: soon(9), scheduledDeparture: soon(2), scheduledArrival: soon(9), realTime: true, polyline: encode(swing(-0.006).map(([x, y]) => [y, x]), precision) }];
   }
   let i = 0;
   for (const a of names) for (const b of names) if (a < b && (i++ % 2 === 0)) add(`t_de-DELFI_${i}`, `ICE ${700 + i}`, 'HIGHSPEED_RAIL', a, b, i, i % 9 !== 0);

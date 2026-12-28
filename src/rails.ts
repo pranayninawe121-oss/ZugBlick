@@ -139,16 +139,20 @@ export function applyFixes(path: LngLat[], fixes: Fix[]): LngLat[] {
   return out;
 }
 
-/** Builds the corrections that these paths need, from the tracks around them. */
-export function findFixes(paths: LngLat[][], rails: Rails): Fix[] {
-  if (!rails.main.length || !rails.city.length) return [];
-  const main = new Net(rails.main);
-  const city = new Net(rails.city);
-  const fixes: Fix[] = [];
+export interface Nets { main: Net; city: Net; box: number[] }
+/** Gets the tracks ready for looking things up. This is the slow part, so it is done once for each area. */
+export function prepare(rails: Rails): Nets | null {
+  if (!rails.main.length || !rails.city.length) return null;
   const all = [...rails.main, ...rails.city].flat();
-  const [west, south, east, north] = all.reduce(([w, s, e, n], [x, y]) => [Math.min(w, x), Math.min(s, y), Math.max(e, x), Math.max(n, y)], [180, 90, -180, -90]);
+  const box = all.reduce(([w, s, e, n], [x, y]) => [Math.min(w, x), Math.min(s, y), Math.max(e, x), Math.max(n, y)], [180, 90, -180, -90]);
+  return { main: new Net(rails.main), city: new Net(rails.city), box };
+}
+
+/** Builds the corrections that these paths need, from the tracks around them, beyond the `known` ones. */
+export function findFixes(paths: LngLat[][], { main, city, box: [west, south, east, north] }: Nets, known: Fix[] = []): Fix[] {
+  const fixes: Fix[] = [];
   for (const raw of paths) {
-    const points = dense(applyFixes(raw, fixes), 0.03);
+    const points = dense(applyFixes(raw, [...known, ...fixes]), 0.03);
     let start = -1; // The last point on the main line.
     let off = 0;
     let onCity = 0;

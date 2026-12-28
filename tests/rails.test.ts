@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { km, type LngLat } from '../src/model.ts';
-import { applyFixes, findFixes, type Rails } from '../src/rails.ts';
+import { applyFixes, findFixes as find, prepare, type Rails } from '../src/rails.ts';
+
+const findFixes = (paths: LngLat[][], rails: Rails) => { const nets = prepare(rails); return nets ? find(paths, nets) : []; };
 
 // Like Hamburg: the main line swings west between two places, and the S-Bahn runs further east.
 const curve = (swing: number, from = 0, to = 1, shift = 0): LngLat[] => Array.from({ length: 21 }, (_, i) => {

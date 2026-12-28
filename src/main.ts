@@ -12,7 +12,8 @@ import {
 } from './extras.ts';
 import { outdated, pastAt, type History } from './history.ts';
 import { APP_NAME, CREATED_BY } from './name.ts';
-import { applyFixes, findFixes, type Fix } from './rails.ts';
+import { applyFixes, type Fix } from './rails.ts';
+import type { RailsTask } from './rails.worker.ts';
 import { loadData, saveData, withSaved } from './saved.ts';
 import { logo } from './train.ts';
 import { LANG, LOCALE, say, setLang } from './words.ts';
@@ -207,33 +208,48 @@ function viewBox(): Box {
 
 /** Corrections for trains that the data sends along S-Bahn tracks. */
 let fixes: Fix[] = [];
-let railsKey = '';
+let railsArea = '';
 let railsTries = 0;
-/** Compares the long-distance and regional trains in view with the tracks on the map. */
-function checkRails() {
-  if (document.hidden || map.gl.getZoom() < 12.5) return;
-  const now = Date.now();
-  const b = map.gl.getBounds();
-  const near = trains.filter((t) => {
-    if (t.kind === 'suburban') return false;
-    const [x, y] = positionOf(t, now).at;
-    return x > b.getWest() && x < b.getEast() && y > b.getSouth() && y < b.getNorth();
-  });
-  const { lng, lat } = map.gl.getCenter();
-  const key = [Math.round(lng * 50), Math.round(lat * 80), Math.round(map.gl.getZoom()), ...near.map((t) => t.id + t.arr)].join();
-  // Look twice at each place, because some tiles arrive late.
-  if (key !== railsKey) { railsKey = key; railsTries = 0; }
-  if (!near.length || railsTries++ > 1) return;
-  const found = findFixes(near.map((t) => t.path), map.rails());
-  if (!found.length) return;
-  fixes = [...fixes, ...found].slice(-40);
+let railsBusy = false;
+/** Trains already compared with the tracks in this area. */
+let railsDone = new Set<string>();
+const railsWorker = new Worker(new URL('./rails.worker.ts', import.meta.url), { type: 'module' });
+railsWorker.onerror = () => { railsBusy = true; }; // Without it, trains simply keep the path from the data.
+railsWorker.onmessage = ({ data }: MessageEvent<Fix[]>) => {
+  railsBusy = false;
+  if (!data.length) return;
+  fixes = [...fixes, ...data].slice(-40);
   document.documentElement.dataset.fixes = String(fixes.length);
-  rebuild(now);
+  rebuild(Date.now());
   if (trip) {
     trip.path = onRails(trip.path, trip.legs);
     map.setRoute(trip.path, trip.stops);
   }
   draw();
+};
+/** Compares the long-distance and regional trains in view with the tracks on the map. */
+function checkRails() {
+  if (railsBusy || document.hidden || map.gl.getZoom() < 12.5) return;
+  const now = Date.now();
+  const b = map.gl.getBounds();
+  const { lng, lat } = map.gl.getCenter();
+  const area = [Math.round(lng * 50), Math.round(lat * 80), Math.round(map.gl.getZoom())].join();
+  if (area !== railsArea) { railsArea = area; railsTries = 0; }
+  const near = trains.filter((t) => {
+    if (t.kind === 'suburban') return false;
+    const [x, y] = positionOf(t, now).at;
+    return x > b.getWest() && x < b.getEast() && y > b.getSouth() && y < b.getNorth();
+  });
+  if (!near.length) return;
+  // The tracks are read twice in each area, because some tiles arrive late. After that, only new trains are checked.
+  const read = railsTries < 2;
+  if (read) { railsTries++; railsDone = new Set(); }
+  const key = (t: Train) => `${t.id} ${t.dep}`;
+  const fresh = near.filter((t) => !railsDone.has(key(t)));
+  if (!fresh.length) return;
+  for (const t of fresh) railsDone.add(key(t));
+  railsBusy = true;
+  railsWorker.postMessage({ rails: read ? map.rails() : undefined, paths: fresh.map((t) => t.path), known: fixes } satisfies RailsTask);
 }
 const onRails = (path: LngLat[], legs: Leg[]) => (kindOf(legs[0]?.mode ?? '') === 'suburban' ? path : applyFixes(path, fixes));
 
@@ -948,6 +964,7 @@ function rideText(now: number): string {
   if (!train) return '';
   const speed = speedOf(train, now);
   const minutes = Math.max(0, Math.ceil((train.arr - now) / 60000));
+  if (now < train.dep) return say('At {place}. Leaves at {time}.', { place: stationName(train.from.name), time: clock.format(train.dep) });
   if (speed === null) return say('At {place}', { place: stationName(now < train.dep ? train.from.name : train.to.name) });
   return say('{place} in {n} min, averaging {speed} km/h', { place: stationName(train.to.name), n: minutes, speed });
 }
