@@ -41,7 +41,13 @@ def build(files: list[str]) -> dict:
         """,
         {"files": files, "types": TYPES},
     )
-    first, last = db.execute("SELECT min(day), max(day) FROM stops").fetchall()[0]
+    # Trains running past midnight leave a few stops from the day before the first month.
+    first, last = db.execute(
+        """
+        WITH days AS (SELECT day, count(*) AS n FROM stops GROUP BY day)
+        SELECT min(day), max(day) FROM days WHERE n >= (SELECT median(n) FROM days) / 4
+        """
+    ).fetchall()[0]
     if first is None:
         raise SystemExit("No long-distance trains found. Has the archive changed its format?")
     # Train numbers can be reused after a timetable change, so do not mix old and new.
@@ -55,7 +61,7 @@ def build(files: list[str]) -> dict:
                count(*) FILTER (WHERE cancelled) AS cancelled,
                round(coalesce(quantile_cont(delay, 0.5) FILTER (WHERE NOT cancelled), 0)) AS typical,
                round(coalesce(quantile_cont(delay, 0.9) FILTER (WHERE NOT cancelled), 0)) AS bad
-        FROM stops WHERE day >= DATE '{first}'
+        FROM stops WHERE day BETWEEN DATE '{first}' AND DATE '{last}'
         GROUP BY ALL HAVING days >= {FEWEST_DAYS} ORDER BY train, station
         """
     ).fetchall()

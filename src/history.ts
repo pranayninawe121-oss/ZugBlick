@@ -10,8 +10,10 @@ export const stationKey = (name: string): string =>
 /** Past arrivals of a train at one stop, or undefined when there is too little to go on. */
 export function pastAt(history: History, train: string, station: string): Past | undefined {
   const key = stationKey(station);
-  const row = history.trains[train]?.find((r) => stationKey(history.stations[r[0]]) === key);
-  if (!row) return undefined;
+  const rows = history.trains[train] ?? [];
+  const row = rows.find((r) => stationKey(history.stations[r[0]]) === key);
+  // A stop served on few days, such as during a diversion, says little about the usual journey.
+  if (!row || row[1] < Math.max(...rows.map((r) => r[1])) / 4) return undefined;
   const [, days, late, cancelled, typical, bad] = row;
   const ran = days - cancelled;
   return ran > 0 ? { days, ran, late, cancelled, typical, bad, share: Math.round((late / ran) * 100) } : undefined;
