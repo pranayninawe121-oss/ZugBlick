@@ -1737,7 +1737,7 @@ function tintBrowser() {
 $('tools').firstElementChild!.setAttribute('aria-haspopup', 'dialog');
 $('tools').firstElementChild!.setAttribute('aria-expanded', 'false');
 applyTheme();
-$('brand').append(logo(APP_NAME));
+$('brand').append(logo());
 $('brand').addEventListener('click', (event) => { event.preventDefault(); open({ type: 'home' }); });
 
 // Map buttons and credits sit on top of the panel, so they follow its height as it moves.
