@@ -849,8 +849,7 @@ function homeView(): Child[] {
       el('div', {}, ...worst.map((t) => trainRow(t))),
       updated > 0 && map.gl.getZoom() < 7 &&
         el('p', { class: 'note' }, say('This view shows long-distance trains. Zoom in for regional trains and S-Bahn.')),
-      updated > 0 && el('p', { class: 'note' }, say('Updated {time}. Positions are estimated from stop times, not GPS.', { time: clock.format(updated) })),
-      el('p', { class: 'credit' }, say('Created by '), el('b', {}, CREATED_BY))),
+      updated > 0 && el('p', { class: 'note' }, say('Updated {time}. Positions are estimated from stop times, not GPS.', { time: clock.format(updated) }))),
   ];
 }
 
@@ -1448,7 +1447,6 @@ function aboutView(): Child[] {
         answer('Schaffe ich den Anschluss?', 'Umsteigen sagt dir, ob es sicher, knapp oder schon zu spät ist.'),
         answer('Wann komme ich an?', 'Teile deine Ankunft. Wer dich abholt, sieht immer die aktuelle Zeit.'),
         answer('Gibt es gerade Probleme?', 'Störungen zeigt Ausfälle, große Verspätungen und Gleiswechsel an großen Bahnhöfen.')),
-      el('p', { class: 'credit' }, 'Erstellt von ', el('b', {}, CREATED_BY)),
       el('p', { class: 'note' }, 'Zugblick ist ein unabhängiges, nicht kommerzielles Projekt und hat nichts mit der Deutschen Bahn zu tun.'),
       el('h2', {}, 'So liest du die Karte'),
       el('p', {}, 'Jeder Zug liegt auf seinem Gleis, mit der Spitze voran. ',
@@ -1467,7 +1465,8 @@ function aboutView(): Child[] {
       el('p', {}, 'Wenn dir die App hilft, kannst du ', link('https://transitous.org/', 'Transitous unterstützen'), '.'),
       REPO && el('p', {}, 'Hier findest du den ', link(REPO, 'Quellcode'), ' und kannst ', link(`${REPO}/issues`, 'ein Problem melden oder Kontakt aufnehmen'), '.'),
       el('h2', {}, 'Datenschutz'),
-      el('p', {}, 'Es gibt keine Konten, keine Cookies und kein Tracking. Logbuch, Tipps, dein Bahnhof, gemerkte Züge und die letzten Zugdaten bleiben auf diesem Gerät. Auch dein genauer Standort bleibt hier, aber der Kartenausschnitt, den du ansiehst, geht an die Karten- und Zugdienste.')),
+      el('p', {}, 'Es gibt keine Konten, keine Cookies und kein Tracking. Logbuch, Tipps, dein Bahnhof, gemerkte Züge und die letzten Zugdaten bleiben auf diesem Gerät. Auch dein genauer Standort bleibt hier, aber der Kartenausschnitt, den du ansiehst, geht an die Karten- und Zugdienste.'),
+      el('p', { class: 'credit' }, 'Erstellt von ', el('b', {}, CREATED_BY))),
   ];
   return [
     head('About', ''),
@@ -1486,7 +1485,6 @@ function aboutView(): Child[] {
         answer('Will I make my connection?', 'Connect tells you if the change is safe, tight or already missed.'),
         answer('When will I arrive?', 'Share your arrival. Whoever picks you up always sees the latest time.'),
         answer('Is anything going wrong right now?', 'Disruptions shows cancellations, long delays and platform changes at big stations.')),
-      el('p', { class: 'credit' }, 'Created by ', el('b', {}, CREATED_BY)),
       el('p', { class: 'note' }, 'Zugblick is an independent, non-commercial project and has no connection to Deutsche Bahn.'),
       el('h2', {}, 'How to read the map'),
       el('p', {}, 'Each train is drawn on its track, front first. ',
@@ -1505,7 +1503,8 @@ function aboutView(): Child[] {
       el('p', {}, 'If you find this useful, consider ', link('https://transitous.org/', 'supporting Transitous'), '.'),
       REPO && el('p', {}, 'See the ', link(REPO, 'source code'), ' or ', link(`${REPO}/issues`, 'report a problem or get in touch'), '.'),
       el('h2', {}, 'Privacy'),
-      el('p', {}, 'There are no accounts, cookies or tracking. Your logbook, guesses, station, saved trains and the last train data stay on this device. Your exact location stays on this device, but the map area you look at is sent to the map and train services.')),
+      el('p', {}, 'There are no accounts, cookies or tracking. Your logbook, guesses, station, saved trains and the last train data stay on this device. Your exact location stays on this device, but the map area you look at is sent to the map and train services.'),
+      el('p', { class: 'credit' }, 'Created by ', el('b', {}, CREATED_BY))),
   ];
 }
 
@@ -1768,7 +1767,7 @@ function tintBrowser() {
 $('tools').firstElementChild!.setAttribute('aria-haspopup', 'dialog');
 $('tools').firstElementChild!.setAttribute('aria-expanded', 'false');
 applyTheme();
-$('brand').append(logo());
+$('brand').append(logo(say('by {name}', { name: CREATED_BY })));
 $('brand').addEventListener('click', (event) => { event.preventDefault(); open({ type: 'home' }); });
 
 // Map buttons and credits sit on top of the panel, so they follow its height as it moves.

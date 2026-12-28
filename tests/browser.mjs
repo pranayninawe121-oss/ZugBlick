@@ -177,8 +177,7 @@ try {
     await text(/^In Germany now/);
     await page.waitForTimeout(1500);
     await shot(`${label}-home`);
-    await page.locator('.credit').scrollIntoViewIfNeeded();
-    await shot(`${label}-credit`);
+    assert.equal(await page.locator('#brand small').innerText(), 'by Pranay Ninawe');
 
     await page.fill('#query', 'ice641');
     assert.equal(await page.locator('#results .row').count(), 1, 'the two copies of ICE 641 are merged');
