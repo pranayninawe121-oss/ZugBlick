@@ -1,9 +1,9 @@
 // Draws the solid trains of the 3D map. The map's own blocks can only sit level, each at its own height,
-// so carriages would hop one by one over every river bank. Here a whole train lies on one smooth slope.
+// so carriages would hop one by one over every river bank. Here a train follows one smooth track.
 import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MapLibre } from 'maplibre-gl';
 import type { Paint, Slice } from './coaches.ts';
 
-export interface SolidTrain { slices: Slice[]; /** Ground height in metres under the tail and the front. */ tail: number; head: number; livery: string }
+export interface SolidTrain { slices: Slice[]; /** Track height in metres at even steps from tail to front. */ heights: number[]; livery: string }
 
 const PAINT: Record<Exclude<Paint, 'livery'>, string> = { pearl: '#f4f6fa', glass: '#121826', under: '#2a3040' };
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
@@ -98,13 +98,18 @@ function build(trains: SolidTrain[], ox: number, oy: number, up: number, light: 
   for (const t of trains) for (const s of t.slices) size += ((s.ring.length - 1) * 6 + (s.ring.length - 3) * 3) * 6;
   const out = new Float32Array(size);
   let n = 0;
-  for (const { slices, tail, head, livery } of trains) {
+  for (const { slices, heights, livery } of trains) {
+    const last = heights.length - 1;
+    const groundAt = (share: number) => {
+      const i = Math.min(last - 1, Math.floor(share * last));
+      return heights[i] + (heights[i + 1] - heights[i]) * (share * last - i);
+    };
     const body = rgb(livery);
     for (const { ring, share, base, top, paint } of slices) {
       const color = paint === 'livery' ? body : rgb(PAINT[paint]);
       const at = ring.map((p, i) => {
         const { x, y } = MercatorCoordinate.fromLngLat(p);
-        const ground = tail + (head - tail) * share[i];
+        const ground = groundAt(share[i]);
         return [x - ox, y - oy, (ground + base) * up, (ground + top) * up] as const;
       });
       const put = (p: (typeof at)[number], high: boolean, tone: number) => {
@@ -120,8 +125,7 @@ function build(trains: SolidTrain[], ox: number, oy: number, up: number, light: 
         put(a, false, tone); put(b, true, tone); put(a, true, tone);
       }
       // The ring goes up one side and back down the other, so opposite corners pair up into a roof.
-      const last = at.length - 2;
-      for (let i = 0, j = last; i < j; i++, j--) {
+      for (let i = 0, j = at.length - 2; i < j; i++, j--) {
         if (i + 1 < j) { put(at[i], true, 1); put(at[i + 1], true, 1); put(at[j], true, 1); }
         if (i + 1 < j - 1) { put(at[i + 1], true, 1); put(at[j - 1], true, 1); put(at[j], true, 1); }
       }

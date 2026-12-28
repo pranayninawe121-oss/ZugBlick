@@ -1,10 +1,11 @@
 import { Map as MapLibre, setWorkerCount, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource, type StyleSpecification } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Feature, FeatureCollection } from 'geojson';
-import { along, bodyOf, km, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
-import { coaches, slope } from './coaches.ts';
+import { along, bodyOf, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
+import { coaches, trackHeights } from './coaches.ts';
 import { SolidLayer, type SolidTrain } from './solid.ts';
 import { type Sight } from './extras.ts';
+import type { Rails } from './rails.ts';
 import { say } from './words.ts';
 import outline from './germany.json';
 
@@ -115,7 +116,8 @@ function restyle(style: StyleSpecification, theme: Theme): StyleSpecification {
       source: tiles,
       'source-layer': 'transportation',
       minzoom: 8,
-      filter: ['==', ['get', 'class'], 'rail'],
+      // S-Bahn lines count as light rail in many cities, such as Hamburg and Berlin.
+      filter: ['any', ['==', ['get', 'class'], 'rail'], ['==', ['get', 'subclass'], 'light_rail']],
       paint: { 'line-color': c.rail, 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.8, 12, 1.6, 16, 3] },
     });
   }
@@ -307,8 +309,8 @@ export class TrainMap {
   private solid = new SolidLayer();
   private painted = 0;
   private light = false;
-  /** The slope each train lay on when last drawn. */
-  private slopes = new Map<string, { tail: number; head: number; when: number }>();
+  /** The heights each train lay on when last drawn. */
+  private slopes = new Map<string, { heights: number[]; when: number }>();
 
   static async create(theme: Theme, kind: MapKind, view: { center: LngLat; zoom: number }): Promise<TrainMap> {
     const tone = toneOf(theme, kind);
@@ -492,7 +494,6 @@ export class TrainMap {
     const heads: Feature[] = [];
     const rears: Feature[] = [];
     const solid: SolidTrain[] = [];
-    const slopes: typeof this.slopes = new Map();
     // As wide as the painted trains look on the flat map.
     const width = kmPerPixel(zoom) * Math.min(12, 5.2 + Math.max(0, zoom - 5) * 0.65);
     for (const t of trains) {
@@ -504,10 +505,10 @@ export class TrainMap {
       bodies.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } });
       heads.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: head } });
       if (this.deep)
-        solid.push({ slices: coaches(line, width, t.kind === 'long', zoom >= (this.light ? 13 : 8.5)), livery: shade(COLORS[this.theme][properties.status], -0.14), ...this.rest(t.id, line, slopes) });
+        solid.push({ slices: coaches(line, width, t.kind === 'long', zoom >= (this.light ? 13 : 8.5)), livery: shade(COLORS[this.theme][properties.status], -0.14), heights: this.rest(t, now, length) });
       rears.push({ type: 'Feature', properties: { ...properties, bearing: bearingOf(line[1], line[0]) ?? properties.bearing + 180 }, geometry: { type: 'Point', coordinates: line[0] } });
     }
-    this.slopes = slopes;
+    if (this.slopes.size > 400) this.slopes.clear();
     if (this.deep && this.ready) this.solid.set(solid);
     if (!paint) return;
     this.set('bodies', { type: 'FeatureCollection', features: bodies });
@@ -516,18 +517,35 @@ export class TrainMap {
     this.set('picked', alone ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: alone } }] } : empty);
   }
 
-  /** The slope a train lies on. It eases towards the ground, so nothing jumps when finer heights load. */
-  private rest(id: string, line: LngLat[], slopes: typeof this.slopes) {
-    const dist = [0];
-    for (let i = 1; i < line.length; i++) dist.push(dist[i - 1] + km(line[i - 1], line[i]));
-    const goal = slope(Array.from({ length: 9 }, (_, i) => this.gl.queryTerrainElevation(along(line, dist, i / 8).at) ?? 0));
+  /**
+   * Heights of the track under a train. They are measured at fixed places along the line, so the train
+   * glides over them, and ease towards new values, so nothing jumps when finer heights load.
+   */
+  private rest(t: Train, now: number, length: number): number[] {
+    const total = t.dist[t.dist.length - 1];
+    if (!(total > 0)) return [0, 0];
+    const share = Math.min(1, Math.max(0, (now - t.dep) / Math.max(1, t.arr - t.dep)));
+    const front = Math.max(share * total, Math.min(total, length * 0.4));
+    const tail = Math.max(0, front - length);
+    // Steps of 25 m, or longer ones in powers of two for the oversized trains seen from far away.
+    const step = 0.025 * 2 ** Math.max(0, Math.ceil(Math.log2((front - tail) / 0.6)));
+    const bridge = Math.max(2, Math.round(0.3 / step));
+    const first = Math.floor(tail / step) - bridge;
+    const count = Math.ceil(front / step) + bridge - first + 1;
+    const line = trackHeights(Array.from({ length: count }, (_, i) => this.gl.queryTerrainElevation(along(t.path, t.dist, ((first + i) * step) / total).at) ?? 0), bridge);
+    const at = (d: number) => {
+      const x = Math.min(count - 1.001, Math.max(0, d / step - first));
+      const k = Math.floor(x);
+      return line[k] + (line[k + 1] - line[k]) * (x - k);
+    };
+    const goal = Array.from({ length: 17 }, (_, i) => at(tail + ((front - tail) * i) / 16));
     const when = performance.now();
-    const last = this.slopes.get(id);
-    const near = last && Math.abs(last.tail - goal.tail) < 40 && Math.abs(last.head - goal.head) < 40;
-    const by = near ? 1 - Math.exp((last.when - when) / 500) : 1;
-    const now = { tail: last ? last.tail + (goal.tail - last.tail) * by : goal.tail, head: last ? last.head + (goal.head - last.head) * by : goal.head, when };
-    slopes.set(id, now);
-    return { tail: now.tail, head: now.head };
+    const last = this.slopes.get(t.id);
+    const near = last && goal.every((h, i) => Math.abs(h - last.heights[i]) < 40);
+    const by = near ? 1 - Math.exp((last.when - when) / 250) : 1;
+    const heights = last ? goal.map((h, i) => last.heights[i] + (h - last.heights[i]) * by) : goal;
+    this.slopes.set(t.id, { heights, when });
+    return heights;
   }
 
   /** Where the selected train will be at the time chosen on the slider. */
@@ -543,6 +561,21 @@ export class TrainMap {
   setMe(at: LngLat | null) {
     this.me = at;
     this.set('me', at ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: at } }] } : empty);
+  }
+
+  /** The tracks in the map tiles already loaded, to check where trains run. */
+  rails(): Rails {
+    const out: Rails = { main: [], city: [] };
+    const tiles = Object.entries(this.gl.getStyle()?.sources ?? {}).find(([, s]) => s.type === 'vector')?.[0];
+    if (!tiles) return out;
+    for (const f of this.gl.querySourceFeatures(tiles, { sourceLayer: 'transportation', filter: ['in', ['get', 'class'], ['literal', ['rail', 'transit']]] })) {
+      const g = f.geometry;
+      const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+      const kind = f.properties.subclass ?? f.properties.class;
+      if (kind === 'rail') out.main.push(...(lines as LngLat[][]));
+      else if (kind === 'light_rail' || kind === 'subway' || kind === 'tram' || kind === 'transit') out.city.push(...(lines as LngLat[][]));
+    }
+    return out;
   }
 
   /** Towns and named water in the map tiles already loaded, for the view from the window. */

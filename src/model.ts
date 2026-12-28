@@ -74,6 +74,8 @@ export interface Train {
   to: Place;
   dep: number;
   arr: number;
+  /** Departure and arrival in the timetable. */
+  planned: [number, number];
   path: LngLat[];
   dist: number[];
 }
@@ -157,7 +159,7 @@ export function km(a: LngLat, b: LngLat): number {
   return Math.hypot(x, y) * 6371;
 }
 
-function cumulative(path: LngLat[]): number[] {
+export function cumulative(path: LngLat[]): number[] {
   const dist = [0];
   for (let i = 1; i < path.length; i++) dist.push(dist[i - 1] + km(path[i - 1], path[i]));
   return dist;
@@ -248,6 +250,7 @@ function toTrain(hop: Segment, precision: number, kind: Kind): Train {
     to: hop.to,
     dep: Date.parse(hop.departure),
     arr: Date.parse(hop.arrival),
+    planned: [Date.parse(hop.scheduledDeparture), Date.parse(hop.scheduledArrival)],
     path,
     dist: cumulative(path),
   };
@@ -287,7 +290,15 @@ export function buildTrains(segments: Segment[], precision: number, now: number)
     const other = best.get(key);
     if (!other || rank(train) > rank(other)) best.set(key, train);
   }
-  return [...best.values()];
+  // Feeds also list one train under two names. Two trains cannot use one track in the same minute,
+  // so a copy without live data gives way to the live one.
+  const all = [...best.values()];
+  const live = new Map<string, Train[]>();
+  const hop = (t: Train) => `${t.kind}|${t.from.lat.toFixed(1)},${t.from.lon.toFixed(1)}`;
+  for (const t of all) if (t.live) live.set(hop(t), [...(live.get(hop(t)) ?? []), t]);
+  return all.filter((t) => t.live || !live.get(hop(t))?.some((o) =>
+    km([o.from.lon, o.from.lat], [t.from.lon, t.from.lat]) < 0.7 && km([o.to.lon, o.to.lat], [t.to.lon, t.to.lat]) < 0.7 &&
+    o.planned.every((at, i) => Math.abs(at - t.planned[i]) <= 60_000)));
 }
 
 /** Merges the same departure listed by two feeds, keeping the one with live data. */

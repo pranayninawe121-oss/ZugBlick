@@ -87,6 +87,7 @@ The credits appear on the map by themselves. Keep them. Satellite photos show ab
 | `src/disruptions.ts` | The big stations and how badly each is doing |
 | `src/coaches.ts` | Shapes of the solid trains in the 3D view |
 | `src/solid.ts` | Draws them, each on one smooth slope |
+| `src/rails.ts` | Leads trains back to the main line where the data puts them on S-Bahn tracks |
 | `src/words.ts` | German wording. English is written in the code. A test checks that nothing is missing |
 | `src/saved.ts`, `src/sw.js` | Opening the app and showing the last data without a signal |
 | `src/train.ts` | The logo |

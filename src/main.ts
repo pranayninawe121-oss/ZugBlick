@@ -12,11 +12,12 @@ import {
 } from './extras.ts';
 import { outdated, pastAt, type History } from './history.ts';
 import { APP_NAME, CREATED_BY } from './name.ts';
+import { applyFixes, findFixes, type Fix } from './rails.ts';
 import { loadData, saveData, withSaved } from './saved.ts';
 import { logo } from './train.ts';
 import { LANG, LOCALE, say, setLang } from './words.ts';
 import {
-  buildTrains, contains, decodePolyline, headingOf, inside, km, speedOf, kindOf, mergeBoard, positionOf, progress, requestFor,
+  buildTrains, contains, cumulative, decodePolyline, headingOf, inside, km, speedOf, kindOf, mergeBoard, positionOf, progress, requestFor,
   stationName, statusOf, stopDelay, trainName, tripPosition, tripStops,
   type Box, type Kind, type Leg, type LngLat, type Place, type Segment, type Status, type StopTime, type Train,
 } from './model.ts';
@@ -204,13 +205,48 @@ function viewBox(): Box {
   return { west: Math.max(box.west, lng - across), east: Math.min(box.east, lng + across), south: Math.max(box.south, lat - up), north: Math.min(box.north, lat + up) };
 }
 
+/** Corrections for trains that the data sends along S-Bahn tracks. */
+let fixes: Fix[] = [];
+let railsKey = '';
+let railsTries = 0;
+/** Compares the long-distance and regional trains in view with the tracks on the map. */
+function checkRails() {
+  if (document.hidden || map.gl.getZoom() < 12.5) return;
+  const now = Date.now();
+  const b = map.gl.getBounds();
+  const near = trains.filter((t) => {
+    if (t.kind === 'suburban') return false;
+    const [x, y] = positionOf(t, now).at;
+    return x > b.getWest() && x < b.getEast() && y > b.getSouth() && y < b.getNorth();
+  });
+  const { lng, lat } = map.gl.getCenter();
+  const key = [Math.round(lng * 50), Math.round(lat * 80), Math.round(map.gl.getZoom()), ...near.map((t) => t.id + t.arr)].join();
+  // Look twice at each place, because some tiles arrive late.
+  if (key !== railsKey) { railsKey = key; railsTries = 0; }
+  if (!near.length || railsTries++ > 1) return;
+  const found = findFixes(near.map((t) => t.path), map.rails());
+  if (!found.length) return;
+  fixes = [...fixes, ...found].slice(-40);
+  document.documentElement.dataset.fixes = String(fixes.length);
+  rebuild(now);
+  if (trip) {
+    trip.path = onRails(trip.path, trip.legs);
+    map.setRoute(trip.path, trip.stops);
+  }
+  draw();
+}
+const onRails = (path: LngLat[], legs: Leg[]) => (kindOf(legs[0]?.mode ?? '') === 'suburban' ? path : applyFixes(path, fixes));
+
 function rebuild(now: number) {
   const land = outline as number[][][];
   // With old data, trains that should have moved on are left out instead of standing still.
   const old = now - updated > 180_000;
   trains = buildTrains(segments.list, segments.precision, now).filter((t) => (!old || t.arr > now - 300_000) &&
     [positionOf(t, now).at, [t.from.lon, t.from.lat] as LngLat, [t.to.lon, t.to.lat] as LngLat].some((p) => inside(p, land)),
-  );
+  ).map((t) => {
+    const path = t.kind === 'suburban' ? t.path : applyFixes(t.path, fixes);
+    return path === t.path ? t : { ...t, path, dist: cumulative(path) };
+  });
 }
 
 /** Notes how late saved trains are, on this device only, to build up a picture over time. */
@@ -426,7 +462,7 @@ async function loadDetail(first = false) {
       if (request !== detailRequest) return;
       const { legs } = answer.data;
       old = answer.old;
-      const path = legs.flatMap((l) => (l.legGeometry ? decodePolyline(l.legGeometry.points, l.legGeometry.precision) : []));
+      const path = onRails(legs.flatMap((l) => (l.legGeometry ? decodePolyline(l.legGeometry.points, l.legGeometry.precision) : [])), legs);
       trip = { legs, stops: tripStops(legs), path };
       if (!old) settle(current.id, trip.stops);
       const delay = stopDelay(trip.stops[progress(trip.stops, Date.now()).next], 'arrival');
@@ -1854,6 +1890,7 @@ setInterval(() => {
   const now = Date.now();
   if (!document.hidden && trains.some((t) => t.arr < now)) rebuild(now);
 }, 5000);
+setInterval(checkRails, 2500);
 setInterval(() => {
   applyTheme();
   void loadMine();

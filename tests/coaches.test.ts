@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { coaches, slope } from '../src/coaches.ts';
+import { coaches, trackHeights } from '../src/coaches.ts';
 import { km, type LngLat } from '../src/model.ts';
 
 const line: LngLat[] = [[13, 52], [13.005, 52]]; // Heading east, about 340 m.
@@ -29,14 +29,17 @@ test('is simpler from far away, and copes with a standing point', () => {
   assert.ok(coaches(line, 0.018, true, false).length < coaches(line, 0.018, true, true).length / 2);
   assert.deepEqual(coaches([[13, 52], [13, 52]], 0.018, true, true), []);
 });
-test('lies on one slope that crosses a river like a bridge', () => {
-  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
-  const hill = slope([10, 11, 12, 13, 14]);
-  near(hill.tail, 10); near(hill.head, 14);
-  const river = slope([20, 20, 12, 20, 20]);
-  near(river.tail, 20); near(river.head, 20);
-  const bank = [20, 20, 20, 12, 12], { tail, head } = slope(bank);
-  bank.forEach((h, i) => assert.ok(tail + ((head - tail) * i) / 4 >= h - 1e-9));
+test('lies on the ground, and crosses a river like a bridge', () => {
+  const close = (a: number[], b: number[]) => a.slice(6, -6).forEach((h, k) => { const i = k + 6; assert.ok(Math.abs(h - b[i]) < 0.6, `${h} is not ${b[i]} at ${i}`); });
+  const hill = Array.from({ length: 30 }, (_, i) => 10 + i * 0.4);
+  close(trackHeights(hill, 6), hill);
+  const top = Array.from({ length: 30 }, (_, i) => 20 - Math.abs(i - 15) * 0.3);
+  close(trackHeights(top, 6), top);
+  const river = Array.from({ length: 30 }, (_, i) => (i > 12 && i < 17 ? 8 : 20));
+  close(trackHeights(river, 6), river.map(() => 20));
+  // A bank ahead does not lift the train that is still in the plain.
+  const bank = Array.from({ length: 40 }, (_, i) => (i > 25 ? 20 : 12));
+  assert.equal(trackHeights(bank, 6)[10], 12);
 });
 test('knows how far along the train every corner is', () => {
   for (const { ring, share } of coaches(line, 0.018, true, true)) {

@@ -94,20 +94,13 @@ export function coaches(line: LngLat[], width: number, sleek: boolean, detail: b
 }
 
 /**
- * One straight slope for a whole train, from ground heights at even steps from tail to front.
- * It rests on the highest ground, so the train crosses a river or a ditch as if on a bridge.
+ * The height of the track over uneven ground, from heights at even steps along the line.
+ * Dips of up to `span` steps are bridged, as over a river. Everywhere else the track lies on the ground.
  */
-export function slope(heights: number[]): { tail: number; head: number } {
-  const n = heights.length;
-  const mean = heights.reduce((a, b) => a + b, 0) / n;
-  let up = 0;
-  let across = 0;
-  heights.forEach((h, i) => {
-    const x = n > 1 ? i / (n - 1) - 0.5 : 0;
-    up += x * (h - mean);
-    across += x * x;
-  });
-  const rise = across ? up / across : 0;
-  const lift = Math.max(...heights.map((h, i) => h - mean - rise * (n > 1 ? i / (n - 1) - 0.5 : 0)));
-  return { tail: mean - rise / 2 + lift, head: mean + rise / 2 + lift };
+export function trackHeights(ground: number[], span: number): number[] {
+  const reach = Math.max(1, Math.round(span / 2));
+  const pass = (list: number[], pick: (...n: number[]) => number) => list.map((_, i) => pick(...list.slice(Math.max(0, i - reach), i + reach + 1)));
+  // Filling dips: the highest point nearby, then the lowest of those. Slopes and hilltops keep their height.
+  const filled = pass(pass(ground, Math.max), Math.min).map((h, i) => Math.max(h, ground[i]));
+  return filled.map((h, i) => ((filled[i - 1] ?? h) + 2 * h + (filled[i + 1] ?? h)) / 4);
 }

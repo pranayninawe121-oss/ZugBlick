@@ -152,3 +152,11 @@ test('knows what is in Germany', () => {
   assert.ok(!inside([2.35, 48.85], land));
   assert.ok(!inside([16.37, 48.2], land));
 });
+
+test('drops a copy without live data that has another name', () => {
+  const plan = { departure: '2026-12-27T18:01:00Z', arrival: '2026-12-27T19:03:00Z', realTime: false };
+  assert.deepEqual(buildTrains([segment(), segment({ id: 'x', name: 'FLX 9', ...plan })], 4, at('18:40:00')).map((t) => t.name), ['ICE 641']);
+  const later = { ...plan, scheduledDeparture: '2026-12-27T18:06:00Z', scheduledArrival: '2026-12-27T19:08:00Z' };
+  assert.equal(buildTrains([segment(), segment({ id: 'x', name: 'FLX 9', ...later })], 4, at('18:40:00')).length, 2);
+  assert.equal(buildTrains([segment(), segment({ id: 'x', name: 'ICE 1641' })], 4, at('18:40:00')).length, 2, 'coupled trains with live data both stay');
+});

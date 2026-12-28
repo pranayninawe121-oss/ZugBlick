@@ -1,5 +1,7 @@
 // Runs the built site against a stand-in for Transitous. Never call the live service from tests.
 import assert from 'node:assert/strict';
+import { GeoJSONVT } from '@maplibre/geojson-vt';
+import { fromGeojsonVt } from '@maplibre/vt-pbf';
 import { mkdirSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { chromium } from 'playwright-core';
@@ -25,7 +27,12 @@ function curve(a, b, precision) {
   return encode(pts, precision);
 }
 const DELAYS = [0, 2, 26, 8, 0, 1, 47, 3, 12, 0, 0, 5];
-let down = false, twins = false;
+let trackStart = 0;
+const soon = (min) => new Date(trackStart + min * 60_000).toISOString();
+let down = false, twins = false, tracks = false;
+// Two ways between the same places, as in Hamburg: the main line swings west, the S-Bahn east.
+const swing = (by, from = 0, to = 1, shift = 0) => Array.from({ length: 41 }, (_, i) => { const t = from + ((to - from) * i) / 40; return [10.01 + shift + by * Math.sin(Math.max(0, Math.min(1, (t - 0.2) / 0.6)) * Math.PI), 53.56 - t * 0.05]; });
+const HAMBURG = () => { const [a, b] = [swing(0)[0], swing(0)[40]]; return [{ name: 'Hamburg Hbf', stopId: 'hh', lon: a[0], lat: a[1] }, { name: 'Hamburg-Harburg', stopId: 'hb', lon: b[0], lat: b[1] }]; };
 const HUBS = { 'Berlin Hbf': [13.3695, 52.5256], 'Hamburg Hbf': [10.0069, 53.5527], 'Hannover Hbf': [9.741, 52.3768], 'Köln Hbf': [6.9587, 50.943], 'Frankfurt (Main) Hbf': [8.6638, 50.1071], 'Leipzig Hbf': [12.382, 51.3455], 'Stuttgart Hbf': [9.1833, 48.7852], 'München Hbf': [11.5576, 48.1406] };
 /** A made-up piece of hilly ground, in the format of the real height tiles. */
 function hills() {
@@ -50,6 +57,10 @@ function segments(q) {
     const d = live ? DELAYS[i % DELAYS.length] : 0, start = -(5 + (i * 7) % 40), end = 6 + (i * 5) % 35;
     out.push({ trips: [{ tripId: id, displayName: name }], mode, from: spot(a), to: spot(b), departure: iso(start), arrival: iso(end), scheduledDeparture: iso(start - d), scheduledArrival: iso(end - d), realTime: live, polyline: curve(C[a], C[b], precision) });
   };
+  if (tracks) {
+    const [from, to] = HAMBURG();
+    return [{ trips: [{ tripId: 't_de-DELFI_1271', displayName: 'ICE 1271' }], mode: 'HIGHSPEED_RAIL', from, to, departure: soon(-3), arrival: soon(3), scheduledDeparture: soon(-3), scheduledArrival: soon(3), realTime: true, polyline: encode(swing(0.006).map(([x, y]) => [y, x]), precision) }];
+  }
   let i = 0;
   for (const a of names) for (const b of names) if (a < b && (i++ % 2 === 0)) add(`t_de-DELFI_${i}`, `ICE ${700 + i}`, 'HIGHSPEED_RAIL', a, b, i, i % 9 !== 0);
   add('t_de-DELFI_641', 'ICE 641', 'HIGHSPEED_RAIL', 'Magdeburg Hbf', 'S Potsdam Hauptbahnhof', 2);
@@ -60,6 +71,10 @@ function segments(q) {
   return out;
 }
 function trip() {
+  if (tracks) {
+    const [from, to] = HAMBURG();
+    return { legs: [{ mode: 'HIGHSPEED_RAIL', from: { ...from, departure: soon(-3), scheduledDeparture: soon(-3) }, to: { ...to, arrival: soon(3), scheduledArrival: soon(3) }, intermediateStops: [], realTime: true, displayName: 'ICE 1271', legGeometry: { points: encode(swing(0.006).map(([x, y]) => [y, x]), 6), precision: 6 } }] };
+  }
   const live = { arrivalTimestampReason: 'PREDICTED', departureTimestampReason: 'PREDICTED' };
   const route = ['Köln Hbf', 'Dortmund Hbf', 'Hannover Hauptbahnhof', 'Magdeburg Hbf', 'S Potsdam Hauptbahnhof', 'Berlin Hbf'];
   const plan = [-240, -170, -80, -22, 12, 32];
@@ -110,6 +125,16 @@ const MAP_STYLE = {
   ],
 };
 
+const TRACKS = new GeoJSONVT({ type: 'FeatureCollection', features: [
+  ...[swing(-0.006), swing(-0.006, 0, 1, 0.00008)].map((line) => ({ line, properties: { class: 'rail', subclass: 'rail' } })), { line: swing(0.006, 0.15, 0.85), properties: { class: 'transit', subclass: 'light_rail' } },
+].map(({ line, properties }) => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } })) }, { maxZoom: 14, indexMaxZoom: 0, tolerance: 1, extent: 4096, buffer: 64 });
+/** A map tile with those tracks, in the real tile format. */
+function trackTile(path) {
+  const [z, x, y] = path.match(/\d+/g).map(Number);
+  const tile = TRACKS.getTile(z, x, y);
+  return Buffer.from(fromGeojsonVt(tile ? { transportation: tile } : {}));
+}
+
 async function start(size, hash = '', extra = {}) {
   const context = await browser.newContext({ viewport: size, deviceScaleFactor: shots ? 2 : 1, hasTouch: size.width < 500, colorScheme: size.width < 500 ? 'light' : 'dark', geolocation: { longitude: 13.2, latitude: 52.45 }, permissions: ['geolocation'], locale: extra.locale ?? 'en-US', serviceWorkers: extra.offline ? 'allow' : 'block' });
   if (!extra.guide) await context.addInitScript(() => { localStorage.setItem('guide', 'done'); });
@@ -119,11 +144,12 @@ async function start(size, hash = '', extra = {}) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && /layer|paint|layout|sprite.*missing|expected/i.test(m.text())) errors.push(m.text()); });
-  const STYLE = hash === '#style' ? MAP_STYLE : null;
+  const STYLE = hash === '#style' || tracks ? MAP_STYLE : null;
   await page.route('**/history.json', (route) => route.fulfill({ json: { from: '2026-09-01', to: '2026-11-30', stations: ['Berlin Hauptbahnhof', 'Hannover Hbf'], trains: { 'ICE 641': [[0, 80, 45, 5, 7, 31], [1, 80, 20, 4, 3, 18]] } } }));
   await page.route(/^https:/, (route) => {
     const url = new URL(route.request().url()), q = url.searchParams;
     if (STYLE && url.pathname.startsWith('/styles/')) return route.fulfill({ json: STYLE, headers: { 'access-control-allow-origin': '*' } });
+    if (tracks && url.pathname.endsWith('.pbf') && url.pathname.startsWith('/p/')) return route.fulfill({ body: trackTile(url.pathname), contentType: 'application/x-protobuf', headers: { 'access-control-allow-origin': '*' } });
     if (url.host !== 'api.transitous.org') {
       asked.push(url.href);
       if (/mapterhorn/.test(url.host)) return route.fulfill({ body: GROUND, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
@@ -454,6 +480,31 @@ try {
     await page.context().close();
     twins = false;
     console.log('ok which train');
+  }
+
+  // A train sent along the S-Bahn moves over to the main line once the map shows its tracks.
+  {
+    tracks = true;
+    trackStart = Date.now();
+    const { page, errors, shot } = await start({ width: 390, height: 844 }, '#train=t_de-DELFI_1271&name=ICE+1271');
+    await page.locator('#sheet').getByText(/^Next stop/).waitFor();
+    await page.waitForTimeout(1500);
+    await page.getByRole('button', { name: 'Ride along' }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.fixes === '1', null, { timeout: 15000 });
+    await page.getByRole('button', { name: 'Leave ride' }).click();
+    await page.waitForTimeout(3500);
+    await shot('rails');
+    await page.getByRole('button', { name: '3D map' }).click();
+    await page.getByRole('button', { name: 'Ride along' }).click();
+    await page.waitForTimeout(5000);
+    await page.evaluate(() => { const still = Date.now(); Date.now = () => still; });
+    await page.waitForTimeout(3000);
+    await shot('rails-3d');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.fixes), '1', 'once is enough');
+    assert.deepEqual(errors, []);
+    await page.context().close();
+    tracks = false;
+    console.log('ok rails');
   }
 
   // Light drawing comes on by itself when frames are slow, as they are without a graphics card.
