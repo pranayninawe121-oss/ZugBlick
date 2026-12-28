@@ -25,6 +25,7 @@ function curve(a, b, precision) {
 }
 const DELAYS = [0, 2, 26, 8, 0, 1, 47, 3, 12, 0, 0, 5];
 let down = false;
+const HUBS = { 'Berlin Hbf': [13.3695, 52.5256], 'Hamburg Hbf': [10.0069, 53.5527], 'Hannover Hbf': [9.741, 52.3768], 'Köln Hbf': [6.9587, 50.943], 'Frankfurt (Main) Hbf': [8.6638, 50.1071], 'Leipzig Hbf': [12.382, 51.3455], 'Stuttgart Hbf': [9.1833, 48.7852], 'München Hbf': [11.5576, 48.1406] };
 const seen = [];
 const asked = [];
 // A grey tile stands in for photos and railway lines.
@@ -55,6 +56,15 @@ function second() {
   const live = { arrivalTimestampReason: 'PREDICTED', departureTimestampReason: 'PREDICTED' };
   const from = spot('Berlin Hbf', { ...live, departure: iso(36), scheduledDeparture: iso(36), track: '14', scheduledTrack: '11' });
   return { legs: [{ mode: 'REGIONAL_RAIL', from, to: spot('S Potsdam Hauptbahnhof', { ...live, arrival: iso(70), scheduledArrival: iso(70) }), intermediateStops: [], realTime: true, agencyName: 'ODEG', displayName: 'RE1' }] };
+}
+/** Eight stations in different states, from chaos in Köln to calm in München. */
+function hubRows(id) {
+  const [off, late, moved] = { 'hub_Köln Hbf': [4, 3, 1], 'hub_Hamburg Hbf': [1, 2, 1], 'hub_Hannover Hbf': [0, 3, 0], 'hub_München Hbf': [0, 0, 0] }[id] ?? [0, 1, 1];
+  return { stopTimes: Array.from({ length: 20 }, (_, i) => {
+    const delay = i >= off && i < off + late ? 34 : 1;
+    const track = i >= 10 && i < 10 + moved ? '3' : '8';
+    return { place: spot('Berlin Hbf', { departure: iso(i * 4 + delay), scheduledDeparture: iso(i * 4), departureTimestampReason: 'PREDICTED', track, scheduledTrack: '8' }), mode: 'HIGHSPEED_RAIL', realTime: true, headsign: ['Basel SBB', 'Dortmund Hbf', 'Dresden Hbf'][i % 3], tripTo: spot('Köln Hbf'), agencyName: 'DB', tripId: `${id}${i}`, tripShortName: `${id}${i}`, displayName: `ICE ${id.length * 40 + i}`, cancelled: false, tripCancelled: i < off };
+  }) };
 }
 function boardRows(q) {
   const row = (tripId, displayName, mode, to, min, delay, extra = {}) => ({ place: spot('Berlin Hbf', { departure: iso(min + delay), scheduledDeparture: iso(min), arrival: iso(min + delay), scheduledArrival: iso(min), departureTimestampReason: 'PREDICTED', arrivalTimestampReason: 'PREDICTED', track: '11', scheduledTrack: '11' }), mode, realTime: true, headsign: to, tripFrom: spot('Hamburg Hbf'), tripTo: spot('Köln Hbf'), agencyName: 'DB', tripId, tripShortName: tripId, displayName, cancelled: false, tripCancelled: false, ...extra });
@@ -105,7 +115,8 @@ async function start(size, hash = '') {
     }
     seen.push(url.pathname + url.search);
     if (down) return route.fulfill({ status: 503, body: 'down' });
-    const json = url.pathname.endsWith('/map/trips') ? segments(q) : url.pathname.endsWith('/trip') ? (q.get('tripId') === 'b' ? second() : trip()) : url.pathname.endsWith('/stoptimes') ? boardRows(q)
+    const json = url.pathname.endsWith('/map/trips') ? segments(q) : url.pathname.endsWith('/trip') ? (q.get('tripId') === 'b' ? second() : trip()) : url.pathname.endsWith('/stoptimes') ? (q.get('mode').includes('SUBURBAN') ? boardRows(q) : hubRows(q.get('stopId')))
+      : url.pathname.endsWith('/geocode') && HUBS[q.get('text')] && q.get('text') !== 'Berlin Hbf' ? [{ type: 'STOP', name: q.get('text'), id: `hub_${q.get('text')}`, lat: HUBS[q.get('text')][1], lon: HUBS[q.get('text')][0], country: 'DE', modes: ['HIGHSPEED_RAIL'] }]
       : [{ type: 'STOP', name: 'Berlin Hbf', id: 'de-DELFI_Berlin Hbf', lat: 52.525, lon: 13.369, country: 'DE', modes: ['HIGHSPEED_RAIL'], areas: [{ name: 'Berlin', default: true }] }, { type: 'STOP', name: 'Hauptbahnhof Süd', id: 'x', lat: 48.14, lon: 11.55, country: 'DE', modes: ['SUBURBAN'], areas: [{ name: 'München', default: true }] }, { type: 'STOP', name: 'Bus only', id: 'y', lat: 1, lon: 1, country: 'DE', modes: ['BUS'] }];
     return route.fulfill({ json, headers: { 'access-control-allow-origin': '*' } });
   });
@@ -212,6 +223,17 @@ try {
     await text('km travelled');
     await text('Hannover Hbf to Berlin Hbf');
     await shot(`${label}-logbook`);
+    const already = seen.length;
+    await page.locator('[data-tab=trouble]').click();
+    await text('By region');
+    await text('Bavaria');
+    await text('Changed platforms');
+    assert.match(await page.locator('.flag').textContent(), /^\d+$/, 'the tab shows how many');
+    assert.equal(seen.slice(already).filter((u) => u.includes('stoptimes') && !u.includes('SUBURBAN')).length, 8, 'each big station is asked once');
+    await page.waitForTimeout(700);
+    await page.getByRole('button', { name: 'Show all of Germany' }).click();
+    await page.waitForTimeout(1500);
+    await shot(`${label}-trouble`);
     await page.locator('[data-tab=connect]').click();
     await text('ICE 641 to RE 1');
     await page.goto(link.url);

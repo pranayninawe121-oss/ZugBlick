@@ -1,7 +1,8 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
 import '@fontsource-variable/archivo/wdth.css';
 import './style.css';
-import { ApiError, fetchBoard, fetchSegments, fetchStations, fetchTrip, type Match } from './api.ts';
+import { ApiError, fetchBoard, fetchHub, fetchSegments, fetchStations, fetchTrip, type Match } from './api.ts';
+import { HUBS, once, pickHub, platformChange, report, troubleCount, type HubReport, type Level } from './disruptions.ts';
 import { flaps } from './flaps.ts';
 import outline from './germany.json';
 import { MAPS, TrainMap, type MapKind, type Theme } from './map.ts';
@@ -65,6 +66,7 @@ type View =
   | { type: 'about' }
   | { type: 'near' }
   | { type: 'log' }
+  | { type: 'trouble' }
   | { type: 'connect'; a?: Ref; stop?: Ref; b?: Ref }
   /** `to` is where the sharer gets off. `guess` is a friend's guess at the delay. */
   | { type: 'train'; id: string; name: string; to?: string; guess?: number }
@@ -72,6 +74,12 @@ type View =
 
 let map: TrainMap;
 let trains: Train[] = [];
+/** The last list for all of Germany, kept while the map is zoomed in. */
+let national: Train[] = [];
+let reports: HubReport[] = [];
+let reportsAt = 0;
+let reportsMissing = 0;
+let hubIds = {} as Record<string, string>;
 let view: View = { type: 'home' };
 /** How far the panel is pulled up. */
 let size: 'closed' | 'half' | 'tall' = 'half';
@@ -131,6 +139,7 @@ let links = recall<Link[]>('connections', []).filter((l) => l?.a && l.stop && l.
 let log = recall<LogEntry[]>('log', []).filter((e) => e && typeof e.name === 'string' && typeof e.km === 'number');
 let guesses = recall<Guess[]>('guesses', []).filter((g) => g && typeof g.name === 'string' && typeof g.guess === 'number');
 let seen = recall<Seen>('seen', {});
+hubIds = recall<Record<string, string>>('hubs', {});
 const keep = () => {
   store('connections', JSON.stringify(links));
   store('log', JSON.stringify(log));
@@ -260,10 +269,12 @@ async function loadTrains() {
     loaded = wanted;
     updated = Date.now();
     failures = 0;
+    if (wanted.zoom === 6) national = trains;
     noteDelays();
+    drawTabs();
     drawStations();
     draw();
-    if (view.type === 'home' || view.type === 'near') render();
+    if (view.type === 'home' || view.type === 'near' || view.type === 'trouble') render();
   } catch (error) {
     if (request !== mapRequest) return;
     failures++;
@@ -279,6 +290,43 @@ async function loadTrains() {
   // Wait longer after each failure so a struggling service is not hammered.
   mapTimer = window.setTimeout(loadTrains, Math.min(REFRESH * 2 ** Math.min(failures, 3), 600_000));
 }
+
+const HUB_REFRESH = 180_000;
+
+/** Checks the big stations, three at a time, and no more often than every three minutes. */
+async function loadReports(signal: AbortSignal) {
+  if (Date.now() - reportsAt < HUB_REFRESH && reports.length) return;
+  const queue = [...HUBS];
+  const found: HubReport[] = [];
+  let failed: unknown = null;
+  const worker = async () => {
+    for (let hub = queue.shift(); hub; hub = queue.shift()) {
+      try {
+        let id = hubIds[hub.name];
+        if (!id) {
+          id = pickHub(hub, await fetchStations(hub.name, signal))?.id ?? '';
+          if (!id) continue;
+          hubIds[hub.name] = id;
+          store('hubs', JSON.stringify(hubIds));
+        }
+        found.push(report(hub, id, (await fetchHub(id, signal)).stopTimes));
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // An id can go out of date. Forget it, and look it up again next time.
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 429) delete hubIds[hub.name];
+        failed = error;
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (!found.length) throw failed ?? new Error('No station answered');
+  const rank: Record<Level, number> = { heavy: 0, some: 1, fine: 2 };
+  reports = found.sort((a, b) => rank[a.level] - rank[b.level] || b.cancelled.length + b.late.length - a.cancelled.length - a.late.length);
+  reportsMissing = HUBS.length - found.length;
+  reportsAt = Date.now();
+}
+
+const drawHubs = () => map.setHubs(view.type !== 'trouble' ? [] : reports.map((r) => ({ id: r.id, name: r.hub.name, at: r.hub.at, level: r.level, count: r.cancelled.length + r.late.length })));
 
 function checkView() {
     const wanted = requestFor(viewBox(), map.gl.getZoom());
@@ -339,6 +387,10 @@ async function loadDetail(first = false) {
         board = { rows: mergeBoard(data.stopTimes, false), arrivals: false };
         if (first && stop) { render(true); flyTo([stop.lon, stop.lat], 11); }
       }
+    } else if (current.type === 'trouble') {
+      await loadReports(request.signal);
+      if (request !== detailRequest) return;
+      drawHubs();
     } else if (current.type === 'log') {
       await settleDue(request.signal);
       if (request !== detailRequest) return;
@@ -498,6 +550,7 @@ function open(next: View, push = true) {
   map.setGhost(null);
   if (size === 'closed') size = 'half';
   map.setRoute([], []);
+  drawHubs();
   if (push) {
     history.pushState(null, '', hashOf(next));
   }
@@ -525,7 +578,7 @@ function hashOf(v: View): string {
 
 function fromHash(): View {
   const plain = location.hash.slice(1);
-  if (plain === 'about' || plain === 'near' || plain === 'log' || plain === 'connect') return { type: plain };
+  if (plain === 'about' || plain === 'near' || plain === 'log' || plain === 'trouble' || plain === 'connect') return { type: plain };
   const params = new URLSearchParams(location.hash.slice(1));
   const name = params.get('name') ?? '';
   const train = params.get('train');
@@ -575,7 +628,7 @@ const head = (title: string, sub: string) =>
     saveButton(),
     !ride && el('button', { 'aria-label': size === 'closed' ? 'Show details' : 'Hide details', 'aria-expanded': size !== 'closed', onclick: () => { size = size === 'closed' ? 'half' : 'closed'; render(); } },
       icon(size === 'closed' ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6')),
-    !['home', 'near', 'log'].includes(view.type) && !(view.type === 'connect' && !view.a) && !ride && el('button', { 'aria-label': 'Close', onclick: () => open(view.type === 'connect' ? { type: 'connect' } : { type: 'home' }) }, icon('M6 6l12 12M18 6L6 18')));
+    !['home', 'near', 'log', 'trouble'].includes(view.type) && !(view.type === 'connect' && !view.a) && !ride && el('button', { 'aria-label': 'Close', onclick: () => open(view.type === 'connect' ? { type: 'connect' } : { type: 'home' }) }, icon('M6 6l12 12M18 6L6 18')));
 
 function saveButton(): HTMLElement | null {
   const s = savable();
@@ -587,11 +640,10 @@ function saveButton(): HTMLElement | null {
 
 const track = (p: Place): Child => {
   if (!p.track) return null;
-  const clean = (t: string) => t.replace(/^(Gl\.|Gleis)\s*/i, '');
-  const changed = p.scheduledTrack && clean(p.scheduledTrack) !== clean(p.track);
-  return changed
-    ? el('span', { class: 'moved' }, `Platform ${clean(p.track)}, not ${clean(p.scheduledTrack!)}`)
-    : `Platform ${clean(p.track)}`;
+  const moved = platformChange(p);
+  return moved
+    ? el('span', { class: 'moved' }, `Platform ${moved.to}, not ${moved.from}`)
+    : `Platform ${p.track.replace(/^(Gl\.|Gleis)\s*/i, '')}`;
 };
 
 function trainRow(t: Train, extra?: string) {
@@ -1035,6 +1087,59 @@ function connectView(): Child[] {
   ];
 }
 
+// ---------------------------------------------------------------- disruptions
+
+const LEVELS: Record<Level, [string, string]> = { heavy: ['Heavy', 'verylate'], some: ['Some', 'late'], fine: ['Normal', 'ontime'] };
+
+/** The highlighted mark: an exclamation point for trouble, a tick when all is well. */
+const mark = (level: Level) => {
+  const node = el('span', { class: `mark ${level}`, 'aria-hidden': 'true' });
+  node.append(icon(level === 'fine' ? 'M7 12.500l3.500 3.500L17 9' : 'M12 6.500v7M12 17.300v.2'));
+  return node;
+};
+
+function troubleView(): Child[] {
+  const late = national.filter((t) => statusOf(t.delay) === 'verylate').sort((a, b) => b.delay! - a.delay!);
+  const all = (pick: (r: HubReport) => StopTime[]) => once(reports.flatMap((r) => pick(r).map((row) => ({ row, hub: r.hub }))));
+  const cancelled = all((r) => r.cancelled);
+  const moved = all((r) => r.moved);
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const sum = late.length + cancelled.length;
+  const worst = reports[0]?.level;
+  const line = (row: StopTime, where: string, end: Child, extra?: Child) =>
+    el('button', { class: 'row flagged', onclick: () => openTrain(row.tripId, trainName(row.displayName)) },
+      el('b', {}, trainName(row.displayName)),
+      el('span', {}, `${time(row.place.scheduledDeparture)} from ${where} to ${stationName(row.headsign || row.tripTo?.name || '')}`),
+      end, extra ? el('small', {}, extra) : null);
+  const more = (n: number) => n > 12 && el('p', { class: 'note' }, `And ${n - 12} more.`);
+  const loading = !reports.length && !detailError;
+  return [
+    head(sum ? plural(sum, 'disruption', 'disruptions') : loading || !national.length ? 'Disruptions' : 'Running smoothly',
+      [late.length && `${plural(late.length, 'long-distance train', 'long-distance trains')} 20 min late or more`, cancelled.length && `${cancelled.length} cancelled at big stations`].filter(Boolean).join(', ') || (loading ? 'Checking the big stations…' : 'No major problems found right now.')),
+    el('div', { class: 'body' },
+      worst === 'heavy' && el('div', { class: 'banner' }, mark('heavy'), el('p', {}, el('b', {}, 'Heavy disruption: '), reports.filter((r) => r.level === 'heavy').map((r) => r.hub.name).join(', '))),
+      detailError && el('p', { class: 'alert' }, 'The big stations are not answering right now. Trying again soon.'),
+      reports.length > 0 && el('h2', {}, 'By region'),
+      el('div', {}, ...reports.map((r) => {
+        const parts = [r.cancelled.length && `${r.cancelled.length} cancelled`, r.late.length && `${r.late.length} very late`, r.moved.length && plural(r.moved.length, 'platform change', 'platform changes')].filter(Boolean);
+        return el('button', { class: 'row region', onclick: () => open({ type: 'station', id: r.id, name: r.hub.name }) },
+          mark(r.level), el('b', {}, r.hub.region),
+          el('span', { class: 'what' }, `${r.hub.name}: ${parts.length ? parts.join(', ') : 'no problems'}`),
+          el('span', { class: `badge ${LEVELS[r.level][1]}` }, LEVELS[r.level][0]));
+      })),
+      cancelled.length > 0 && el('h2', {}, 'Cancelled'),
+      el('div', {}, ...cancelled.slice(0, 12).map(({ row, hub }) => line(row, hub.name, badge(null, true)))),
+      more(cancelled.length),
+      late.length > 0 && el('h2', {}, 'Very late now'),
+      el('div', {}, ...late.slice(0, 12).map((t) => trainRow(t))),
+      more(late.length),
+      moved.length > 0 && el('h2', {}, 'Changed platforms'),
+      el('div', {}, ...moved.slice(0, 12).map(({ row, hub }) => line(row, hub.name, el('span', { class: 'badge' }, time(row.place.departure)), track(row.place)))),
+      more(moved.length),
+      reports.length > 0 && el('p', { class: 'note' }, `Checked ${clock.format(reportsAt)}, covering the next departures at ${reports.length} big stations.${reportsMissing ? ` ${plural(reportsMissing, 'station', 'stations')} did not answer.` : ''} Smaller stations are not included.`)),
+  ];
+}
+
 // ---------------------------------------------------------------- logbook
 
 function logView(): Child[] {
@@ -1151,6 +1256,7 @@ function render(top = false) {
     : view.type === 'near' ? nearView()
     : view.type === 'connect' ? connectView()
     : view.type === 'log' ? logView()
+    : view.type === 'trouble' ? troubleView()
     : homeView();
   sheet.replaceChildren(...parts.filter((p): p is Node | string => !!p));
   sheet.classList.toggle('closed', size === 'closed' && !ride);
@@ -1256,19 +1362,37 @@ function filterRow(): HTMLElement {
     } }, label)));
 }
 
-const TABS: [View & { type: 'home' | 'near' | 'connect' | 'log' }, string, string][] = [
-  [{ type: 'home' }, 'Live', 'M7 4h10a2 2 0 0 1 2 2v9a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V6a2 2 0 0 1 2-2zM5 11h14M9 18l-2 3M15 18l2 3M9 14.500h.01M15 14.500h.01'],
+const TABS: [View & { type: 'home' | 'near' | 'trouble' | 'connect' | 'log' }, string, string][] = [
+  [{ type: 'home' }, 'Live', 'M12 3.200c4 0 6.300 3.300 6.800 8.300l.5 4.600a2.500 2.500 0 0 1-2.500 2.700H7.200a2.500 2.500 0 0 1-2.500-2.700l.5-4.600C5.700 6.500 8 3.200 12 3.200zM8.300 11.200c.4-3 1.700-4.700 3.700-4.700s3.300 1.700 3.700 4.700c-2.300.8-5.100.8-7.400 0zM7.800 15.400h1.700M14.500 15.400h1.700M8 21.200h8'],
   [{ type: 'near' }, 'Nearby', 'M12 21s-6.500-5.700-6.500-11a6.500 6.500 0 0 1 13 0c0 5.300-6.500 11-6.500 11zM12 7.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z'],
+  [{ type: 'trouble' }, 'Disruptions', 'M12 4.200l8.300 14.600a.8.8 0 0 1-.7 1.200H4.400a.8.8 0 0 1-.7-1.200zM12 10v4.200M12 16.900v.1'],
   [{ type: 'connect' }, 'Connect', 'M4 7h9a4 4 0 0 1 4 4v6M13.500 13.500L17 17l3.500-3.500'],
   [{ type: 'log' }, 'Logbook', 'M6 4h12v16l-6-3.500L6 20zM9.500 9h5'],
 ];
 
 function drawTabs() {
-  const here = view.type === 'near' || view.type === 'connect' || view.type === 'log' ? view.type : 'home';
+  const here = view.type === 'near' || view.type === 'trouble' || view.type === 'connect' || view.type === 'log' ? view.type : 'home';
   if (!$('tabs').children.length)
     $('tabs').append(...TABS.map(([to, label, path]) =>
-      el('button', { 'data-tab': to.type, onclick: () => (to.type === 'near' ? openNear() : open(to)) }, icon(path), label)));
+      el('button', { 'data-tab': to.type, onclick: () => (to.type === 'near' ? openNear() : to.type === 'trouble' ? openTrouble() : open(to)) }, icon(path), el('span', {}, label))));
+  const count = troubleCount(national, reports);
+  const tab = $('tabs').querySelector<HTMLElement>('[data-tab=trouble]')!;
+  let flag = tab.querySelector('.flag');
+  if (count && !flag) tab.append((flag = el('i', { class: 'flag', 'aria-hidden': 'true' })));
+  if (flag && !count) flag.remove();
+  else if (flag) flag.textContent = count > 99 ? '99+' : String(count);
+  tab.setAttribute('aria-label', count ? `Disruptions, ${count} now` : 'Disruptions');
   for (const tab of $('tabs').children) tab.setAttribute('aria-current', String((tab as HTMLElement).dataset.tab === here));
+}
+
+function showGermany() {
+  flyTo([10.4, 51.2], innerWidth < 800 ? 4.7 : 5.6);
+}
+
+/** Disruptions are about the whole country, so the map shows all of it. */
+function openTrouble() {
+  open({ type: 'trouble' });
+  showGermany();
 }
 
 /** Goes straight to the answer when the location is already known. */
@@ -1325,7 +1449,7 @@ function locate() {
 $('tools').append(
   tool('Map type', 'M12 3.500l9 5-9 5-9-5zM3.500 12.500l8.500 4.700 8.500-4.700M3.500 16.500l8.500 4.700 8.500-4.700', toggleMaps),
   tool('Trains near me', 'M12 2v4M12 18v4M2 12h4M18 12h4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z', locate),
-  tool('Show all of Germany', 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', () => { follow = false; if (view.type === 'train') render(); flyTo([10.4, 51.2], innerWidth < 800 ? 4.7 : 5.6); }),
+  tool('Show all of Germany', 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', () => { follow = false; if (view.type === 'train') render(); showGermany(); }),
 );
 $('menu').append(
   tool('Switch day and night', '', () => {

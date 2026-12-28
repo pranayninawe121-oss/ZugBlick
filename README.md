@@ -12,6 +12,7 @@ Zugblick is independent and has no connection to Deutsche Bahn. The idea comes f
 - **What's that train?** Uses your location to say which train is about to pass.
 - **Past punctuality.** See how often a long-distance train was late at a stop.
 - **Logbook and guesses.** Collect trips, and guess delays against friends. Kept on your device only.
+- **Disruptions.** Cancellations, big delays and platform changes at eight big stations, with a count on the tab.
 - **Map types:** simple, satellite, railway lines, terrain and streets.
 - **Day and night** follow the sun, or fix one with the button at the top.
 - **Drag the train** on the route slider to see where it will be later.
@@ -82,6 +83,7 @@ The credits appear on the map by themselves. Keep them. Satellite photos show ab
 | `src/main.ts` | Panel, search, buttons and refresh |
 | `src/extras.ts` | Connections, passing trains, logbook, guesses, sunrise |
 | `src/history.ts`, `scripts/history.py` | Past punctuality |
+| `src/disruptions.ts` | The big stations and how badly each is doing |
 | `src/train.ts` | The logo |
 | `src/flaps.ts` | The flipping departure times |
 | `src/style.css` | Look and layout |

@@ -46,6 +46,14 @@ export const fetchBoard = (stopId: string, arrivals: boolean, signal: AbortSigna
     signal,
   );
 
+/** Departures at a big station, without the S-Bahn that would crowd out everything else. */
+export const fetchHub = (stopId: string, signal: AbortSignal) =>
+  get<{ stopTimes: StopTime[] }>(
+    'v5/stoptimes',
+    { stopId, n: '40', mode: RAIL.replace(',SUBURBAN', ''), arriveBy: 'false', direction: 'LATER', language: 'de' },
+    signal,
+  );
+
 export interface Match {
   type: string;
   name: string;
