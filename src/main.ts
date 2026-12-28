@@ -1429,7 +1429,6 @@ function aboutView(): Child[] {
   ];
   const word = (term: string, sense: string) => el('div', {}, el('dt', {}, term), el('dd', {}, sense));
   const answer = (question: string, reply: string) => el('div', {}, el('dt', {}, question), el('dd', {}, reply));
-  const trainRadar = link('https://github.com/CodeSarthak/trainradar', 'TrainRadar');
   if (LANG === 'de') return [
     head('Über die App', ''),
     el('div', { class: 'body' },
@@ -1437,7 +1436,7 @@ function aboutView(): Child[] {
       el('p', { class: 'lead' }, 'Zugblick ist der Blick auf deinen Zug. Und es steckt „auf einen Blick“ darin: Du schaust kurz hin und weißt Bescheid.'),
       el('h2', {}, 'Warum es Zugblick gibt'),
       el('p', {}, 'Am Bahnsteig steht oft nur eine Zahl, zum Beispiel „+25“. Wo der Zug gerade ist, ob er noch fährt und ob du deinen Anschluss schaffst, steht dort nicht.'),
-      el('p', {}, 'Zugblick ist als App für uns und unsere Freunde entstanden, um genau das auf einer Karte zu sehen. Die Idee kommt von ', trainRadar, ', einer Live-Zugkarte für Indien.'),
+      el('p', {}, 'Zugblick ist als App für uns und unsere Freunde entstanden, um genau das auf einer Karte zu sehen.'),
       el('h2', {}, 'Welches Problem wir lösen wollen'),
       el('p', {}, 'Eine Verspätung ist ärgerlich. Nicht zu wissen, was los ist, macht sie schlimmer. Wir wollen aus einer Zahl ein Bild machen, damit du weißt, woran du bist, und selbst entscheiden kannst.'),
       el('h2', {}, 'Wie dir Zugblick hilft'),
@@ -1475,7 +1474,7 @@ function aboutView(): Child[] {
       el('p', { class: 'lead' }, 'Zugblick is your view of the train. It also plays on “auf einen Blick”, German for “at a glance”: one quick look, and you know what is going on.'),
       el('h2', {}, 'Why we built it'),
       el('p', {}, 'On the platform you often get just a number, such as “+25”. It doesn’t say where the train is, whether it is moving, or if you will still make your connection.'),
-      el('p', {}, 'We built Zugblick for ourselves and our friends, to see all of that on one map. The idea comes from ', trainRadar, ', a live train map for India.'),
+      el('p', {}, 'We built Zugblick for ourselves and our friends, to see all of that on one map.'),
       el('h2', {}, 'The problem we want to solve'),
       el('p', {}, 'A delay is annoying. Not knowing what is happening makes it worse. We want to turn that number into a picture, so you know where you stand and can decide what to do next.'),
       el('h2', {}, 'How it helps you'),
