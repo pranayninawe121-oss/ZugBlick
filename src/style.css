@@ -199,6 +199,9 @@ select { font: inherit; font-size: 1rem; font-weight: 560; color: var(--ink); ba
 .meaning dt { font-size: 2.7rem; line-height: 1.05; font-weight: 650; letter-spacing: -.035em; }
 .meaning dd { margin: 5px 0 0; color: var(--muted); line-height: 1.35; }
 .body .lead { font-size: 1.14rem; line-height: 1.5; margin: 0 0 6px; }
+.steps { list-style: none; margin: 8px 0 22px; padding: 0; counter-reset: s; } .steps li { counter-increment: s; position: relative; padding: 10px 0 10px 44px; }
+.steps li::before { content: counter(s); position: absolute; left: 0; top: 10px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 1.5px solid currentColor; font-weight: 640; font-size: .95rem; }
+.steps b { display: block; font-weight: 640; } .steps span { display: block; margin-top: 3px; color: var(--muted); line-height: 1.45; }
 .answers { margin: 6px 0 22px; } .answers div { padding: 12px 0; border-top: 1px solid var(--hair); } .answers div:first-child { border-top: 0; }
 .answers dt { font-weight: 640; } .answers dd { margin: 3px 0 0; color: var(--muted); line-height: 1.45; }
 .alert { background: var(--field); border-radius: 12px; padding: 12px 15px; margin: 14px 0; font-size: .95rem; }

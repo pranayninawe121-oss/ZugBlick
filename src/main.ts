@@ -1429,6 +1429,7 @@ function aboutView(): Child[] {
   ];
   const word = (term: string, sense: string) => el('div', {}, el('dt', {}, term), el('dd', {}, sense));
   const answer = (question: string, reply: string) => el('div', {}, el('dt', {}, question), el('dd', {}, reply));
+  const step = (title: string, text: string) => el('li', {}, el('b', {}, title), el('span', {}, text));
   if (LANG === 'de') return [
     head('Über die App', ''),
     el('div', { class: 'body' },
@@ -1446,6 +1447,12 @@ function aboutView(): Child[] {
         answer('Schaffe ich den Anschluss?', 'Umsteigen sagt dir, ob es sicher, knapp oder schon zu spät ist.'),
         answer('Wann komme ich an?', 'Teile deine Ankunft. Wer dich abholt, sieht immer die aktuelle Zeit.'),
         answer('Gibt es gerade Probleme?', 'Störungen zeigt Ausfälle, große Verspätungen und Gleiswechsel an großen Bahnhöfen.')),
+      el('h2', {}, 'So benutzt du Zugblick'),
+      el('ol', { class: 'steps' },
+        step('Finde deinen Zug', 'Tippe auf einen Zug auf der Karte oder gib seine Nummer oder deinen Bahnhof in die Suche ein.'),
+        step('Schau nach, wie er fährt', 'Du siehst den nächsten Halt, die Verspätung und alle Halte. Mit Mitfahren begleitest du ihn in 3D.'),
+        step('Prüfe deinen Anschluss', 'Öffne unten Umsteigen und wähle deine beiden Züge.'),
+        step('Behalte ihn im Blick', 'Mit Folgen bleibt die Karte beim Zug, mit Merken findest du ihn wieder. Teilen schickt Freunden deine Ankunft.')),
       el('p', { class: 'note' }, 'Zugblick ist ein unabhängiges, nicht kommerzielles Projekt und hat nichts mit der Deutschen Bahn zu tun.'),
       el('h2', {}, 'So liest du die Karte'),
       el('p', {}, 'Jeder Zug liegt auf seinem Gleis, mit der Spitze voran. ',
@@ -1484,6 +1491,12 @@ function aboutView(): Child[] {
         answer('Will I make my connection?', 'Connect tells you if the change is safe, tight or already missed.'),
         answer('When will I arrive?', 'Share your arrival. Whoever picks you up always sees the latest time.'),
         answer('Is anything going wrong right now?', 'Disruptions shows cancellations, long delays and platform changes at big stations.')),
+      el('h2', {}, 'How to use it'),
+      el('ol', { class: 'steps' },
+        step('Find your train', 'Tap a train on the map, or type its number or your station in the search box.'),
+        step('See how it’s doing', 'You get the next stop, the delay and every stop on the way. Ride along takes you with it in 3D.'),
+        step('Check your connection', 'Open Connect at the bottom and choose your two trains.'),
+        step('Keep an eye on it', 'Follow keeps the map on the train, and Save lets you find it again. Share sends friends your arrival.')),
       el('p', { class: 'note' }, 'Zugblick is an independent, non-commercial project and has no connection to Deutsche Bahn.'),
       el('h2', {}, 'How to read the map'),
       el('p', {}, 'Each train is drawn on its track, front first. ',
