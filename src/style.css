@@ -63,11 +63,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 #map { position: fixed; inset: 0; }
 
 /* ------------------------------------------------ logo */
-.logo { display: flex; align-items: center; gap: 12px; }
-.logo img { display: block; width: 42px; height: 42px; border-radius: 11px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent), 0 4px 12px rgb(16 20 31 / .18); }
-.wordmark { display: block; width: 166px; height: auto; fill: none; stroke: currentColor; stroke-width: 4.4; stroke-linejoin: round; stroke-linecap: butt; }
-@media (max-width: 389px) { .logo { gap: 10px; } .logo img { width: 38px; height: 38px; border-radius: 10px; } .wordmark { width: 138px; } }
-@media (max-width: 349px) { .logo { gap: 9px; } .logo img { width: 34px; height: 34px; border-radius: 9px; } .wordmark { width: 108px; } }
+.logo { display: flex; align-items: center; gap: 11px; }
+.logo svg { display: block; fill: currentColor; stroke: none; }
+.emblem { width: 38px; height: 38px; }
+.wordmark { width: auto; height: 27.5px; translate: 0 2px; }
+@media (max-width: 349px) { .logo { gap: 8px; } .emblem { width: 32px; height: 32px; } .wordmark { height: 23px; } }
 
 /* ------------------------------------------------ name, search and train types */
 /* On phones the page colour fades in behind the name, so it reads clearly over the map. */
