@@ -60,7 +60,8 @@ function segments(q) {
   if (tracks) {
     const [from, to] = HAMBURG();
     return [{ trips: [{ tripId: 't_de-DELFI_1271', displayName: 'ICE 1271' }], mode: 'HIGHSPEED_RAIL', from, to, departure: soon(-3), arrival: soon(3), scheduledDeparture: soon(-3), scheduledArrival: soon(3), realTime: true, polyline: encode(swing(0.006).map(([x, y]) => [y, x]), precision) },
-      { trips: [{ tripId: 't_de-DELFI_70', displayName: 'RE70' }], mode: 'REGIONAL_RAIL', from, to, departure: soon(2), arrival: soon(9), scheduledDeparture: soon(2), scheduledArrival: soon(9), realTime: true, polyline: encode(swing(-0.006).map(([x, y]) => [y, x]), precision) }];
+      { trips: [{ tripId: 't_de-DELFI_70', displayName: 'RE70' }], mode: 'REGIONAL_RAIL', from, to, departure: soon(2), arrival: soon(9), scheduledDeparture: soon(2), scheduledArrival: soon(9), realTime: true, polyline: encode(swing(-0.006).map(([x, y]) => [y, x]), precision) },
+      { trips: [{ tripId: 't_de-DELFI_s3', displayName: 'S3' }], mode: 'SUBURBAN', from, to, departure: soon(-3.4), arrival: soon(4), scheduledDeparture: soon(-11.4), scheduledArrival: soon(-4), realTime: true, polyline: encode(swing(0.006).map(([x, y]) => [y, x]), precision) }];
   }
   let i = 0;
   for (const a of names) for (const b of names) if (a < b && (i++ % 2 === 0)) add(`t_de-DELFI_${i}`, `ICE ${700 + i}`, 'HIGHSPEED_RAIL', a, b, i, i % 9 !== 0);
@@ -501,6 +502,14 @@ try {
     await page.evaluate(() => { const still = Date.now(); Date.now = () => still; });
     await page.waitForTimeout(3000);
     await shot('rails-3d');
+    await page.getByRole('button', { name: 'Leave ride' }).click();
+    for (const name of ['RE70', 'S3']) {
+      await page.fill('#query', name); await page.press('#query', 'Enter');
+      await page.getByRole('button', { name: 'Ride along' }).click();
+      await page.waitForTimeout(5000);
+      await shot(`kind-${name}`);
+      await page.getByRole('button', { name: 'Leave ride' }).click();
+    }
     assert.equal(await page.evaluate(() => document.documentElement.dataset.fixes), '1', 'once is enough');
     assert.deepEqual(errors, []);
     await page.context().close();

@@ -1436,10 +1436,11 @@ function aboutView(): Child[] {
       ...settings,
       el('h2', {}, 'So liest du die Karte'),
       el('p', {}, 'Jeder Zug liegt auf seinem Gleis, mit der Spitze voran. ',
-        el('b', { class: 'ontime' }, 'Grün'), ' heißt bis zu 5 Minuten Verspätung, ',
-        el('b', { class: 'late' }, 'Orange'), ' 6 bis 19 und ',
-        el('b', { class: 'verylate' }, 'Rot'), ' 20 oder mehr. ',
-        el('b', { class: 'unknown' }, 'Grau'), ' hat keine Live-Daten.'),
+        'ICE und andere Fernzüge sind weiß, Regionalzüge rot und S-Bahnen gelb.'),
+      el('p', {}, 'Der Rand zeigt die Verspätung. ',
+        el('b', { class: 'late' }, 'Orange'), ' heißt 6 bis 19 Minuten, ',
+        el('b', { class: 'verylate' }, 'Rot mit Ausrufezeichen'), ' 20 oder mehr, ',
+        el('b', { class: 'unknown' }, 'Grau'), ' keine Live-Daten. Ohne farbigen Rand ist der Zug pünktlich, also höchstens 5 Minuten zu spät.'),
       el('p', { class: 'note' }, 'Positionen sind aus den neuesten Haltezeiten geschätzt, nicht per GPS. Prüfe deine Reise vor der Abfahrt beim Bahnunternehmen.'),
       el('h2', {}, 'Daten'),
       el('p', {}, 'Fahrpläne und Live-Zeiten kommen von ', link('https://transitous.org/', 'Transitous'), ', einem Dienst von Freiwilligen. Hier stehen seine ',
@@ -1459,10 +1460,11 @@ function aboutView(): Child[] {
       ...settings,
       el('h2', {}, 'How to read the map'),
       el('p', {}, 'Each train is drawn on its track, front first. ',
-        el('b', { class: 'ontime' }, 'Green'), ' is up to 5 minutes late. ',
-        el('b', { class: 'late' }, 'Orange'), ' is 6 to 19. ',
-        el('b', { class: 'verylate' }, 'Red'), ' is 20 or more. ',
-        el('b', { class: 'unknown' }, 'Grey'), ' has no live data.'),
+        'ICE and other long-distance trains are white, regional trains red and S-Bahn trains yellow.'),
+      el('p', {}, 'The outline shows the delay. ',
+        el('b', { class: 'late' }, 'Orange'), ' is 6 to 19 minutes, ',
+        el('b', { class: 'verylate' }, 'red with an exclamation mark'), ' is 20 or more, and ',
+        el('b', { class: 'unknown' }, 'grey'), ' has no live data. A train without a coloured outline is on time, so at most 5 minutes late.'),
       el('p', { class: 'note' }, 'Positions are estimated from the latest stop times. They are not GPS. Check with the train company before you travel.'),
       el('h2', {}, 'Data'),
       el('p', {}, 'Timetables and live times come from ', link('https://transitous.org/', 'Transitous'), ', a volunteer service. See its ',
@@ -1595,7 +1597,7 @@ document.addEventListener('pointerdown', (event) => {
 function filterRow(): HTMLElement {
   const names: [Kind, string][] = [['long', say('ICE / IC')], ['regional', say('Regional')], ['suburban', say('S-Bahn')]];
   return el('div', { class: 'filters', role: 'group', 'aria-label': say('Show trains') }, ...names.map(([kind, label]) =>
-    el('button', { 'aria-pressed': shown[kind], onclick: () => {
+    el('button', { class: `kind ${kind}`, 'aria-pressed': shown[kind], onclick: () => {
       shown[kind] = !shown[kind];
       drawStations(); draw(); render();
       const needed = { long: 0, regional: 7, suburban: 8.5 }[kind];

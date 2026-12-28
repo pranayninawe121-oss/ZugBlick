@@ -1,5 +1,5 @@
 /* Day: paper white and ink, with ultramarine for the route you picked. Night: deep blue, and the
-   accent becomes the yellow of lit carriage windows. Green, orange and red only ever mean delays. */
+   accent becomes the yellow of lit carriage windows. In the panel, green, orange and red mean delays. On the map, a train's body shows its kind and its outline the delay. */
 :root {
   --side-glass: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 52 16'%3E%3Cpath fill='%23ffffff' d='M5 5V8H10V5ZM12 5V8H17V5ZM19 5V8H24V5ZM29 4.500C35 5 39.500 7 42.500 9.800H32Q29 9.800 29 7Z'/%3E%3C/svg%3E");
   --top-glass: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 44'%3E%3Cpath fill='%23ffffff' d='M4 28C5.500 27 10.500 27 12 28C12 33 10.500 36 8 36S4 33 4 28ZM4 12V13.200H12V12Z'/%3E%3C/svg%3E");
@@ -20,7 +20,7 @@
   --late-fill: #e88a00;
   --verylate-fill: #d01f45;
   --unknown-fill: #a9b1c2;
-  --water: #d2dae8;
+  --water: #c6d1e3;
   --lift: 0 0 0 1px #10204a12, 0 2px 6px #10204a14, 0 16px 40px #10204a24;
   --ease: cubic-bezier(.2, .8, .2, 1);
   color-scheme: light;
@@ -93,6 +93,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .filters button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 13px 0 11px; border-radius: 12px; background: var(--field); font-size: .92rem; font-weight: 580; white-space: nowrap; }
 /* A filled dot is a stop, a hollow one is passed through. */
 .filters button::before { content: ''; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--ink); background: var(--ink); }
+/* The dots double as the key to the colours on the map. */
+.filters .kind::before { width: 11px; height: 11px; border-width: 1.5px; }
+.filters .long::before { background: #fff; } .filters .regional::before { background: #d8202f; } .filters .suburban::before { background: #ffd21a; }
 .filters button[aria-pressed='false'] { color: var(--muted); background: none; box-shadow: 0 0 0 1px var(--hair) inset; }
 .filters button[aria-pressed='false']::before { background: none; border-color: var(--muted); }
 

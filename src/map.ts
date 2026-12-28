@@ -41,10 +41,18 @@ const EXTRA: Record<'satellite' | 'railway' | 'terrain', Sources[string]> = {
   },
 };
 
+/** What kind of train it is, in the colours people know from the platform. */
+const TRAIN: Record<Train['kind'], string> = { long: '#ffffff', regional: '#d8202f', suburban: '#ffd21a' };
+type Tone = 'ontime' | 'late' | 'verylate' | 'unknown';
+/** The outline shows the delay. A train on time has a quiet one that sets it off from the map. */
+const rimOf = (theme: Theme, kind: Train['kind'], status: Tone): string =>
+  status === 'late' || status === 'verylate' ? COLORS[theme][status] : status === 'unknown' ? '#8a94a8'
+  : theme === 'dark' ? COLORS.dark.edge : kind === 'regional' ? '#ffffff' : '#30384a';
+
 // Paper-pale by day, a night journey after dark. Only the trains and the picked route carry colour.
 const COLORS = {
-  light: { ontime: '#0b8a60', late: '#e88a00', verylate: '#d01f45', unknown: '#7d8698', edge: '#ffffff', text: '#10141f', route: '#2536c8', pick: '#2536c8', rail: '#a9b1c2', land: '#f3f4f7', water: '#d2dae8', green: '#e8ecee', soft: '#dfe3ea' },
-  dark: { ontime: '#4fcf9b', late: '#ffab3d', verylate: '#ff6a7e', unknown: '#8792a8', edge: '#0b0f19', text: '#f1f3f8', route: '#ffdf94', pick: '#ffdf94', rail: '#46526d', land: '#192031', water: '#0b0f19', green: '#1c2536', soft: '#26304a' },
+  light: { ontime: '#0b8a60', late: '#e88a00', lateText: '#a35600', verylate: '#d01f45', unknown: '#7d8698', edge: '#ffffff', text: '#10141f', route: '#2536c8', pick: '#2536c8', rail: '#98a2b6', land: '#e6e9f0', water: '#c6d1e3', green: '#dbe2e3', soft: '#d3d8e2' },
+  dark: { ontime: '#4fcf9b', late: '#ffab3d', lateText: '#ffb550', verylate: '#ff6a7e', unknown: '#8792a8', edge: '#0b0f19', text: '#f1f3f8', route: '#ffdf94', pick: '#ffdf94', rail: '#46526d', land: '#192031', water: '#0b0f19', green: '#1c2536', soft: '#26304a' },
 };
 
 const clock = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
@@ -213,14 +221,15 @@ const RATIO = 4;
  * The end of a train from above, drawn to meet the body line at its bottom edge.
  * Long-distance trains taper like an ICE. Local trains have a blunter front.
  */
-function cab(fill: string, shell: string, front: boolean, long: boolean): ImageData {
+function cab(fill: string, shell: string, front: boolean, long: boolean, rim: number): ImageData {
   const w = 34;
   const h = !front ? 13 : long ? 34 : 25;
   const canvas = document.createElement('canvas');
   canvas.width = w * RATIO;
-  canvas.height = h * RATIO;
+  canvas.height = (h + 3) * RATIO;
   const c = canvas.getContext('2d')!;
   c.scale(RATIO, RATIO);
+  c.translate(0, 3); // Room for a broad outline at the tip.
   const mid = w / 2;
   const outline = (grow: number) => {
     const half = BODY / 2 + grow;
@@ -233,7 +242,7 @@ function cab(fill: string, shell: string, front: boolean, long: boolean): ImageD
     c.bezierCurveTo(mid + half * tipWidth, tip, mid + half, h * side, mid + half, h);
     c.closePath();
   };
-  outline(3.5);
+  outline(rim);
   c.fillStyle = shell;
   c.fill();
   // Rounded metal: darker at the sides, a soft light along the roof.
@@ -392,11 +401,12 @@ export class TrainMap {
   private addLayers() {
     const gl = this.gl;
     const c = COLORS[this.theme];
-    for (const key of ['ontime', 'late', 'verylate', 'unknown'] as const)
-      for (const front of [true, false])
-        for (const long of [true, false]) {
-          const id = `${key}-${front ? 'front' : 'rear'}-${long ? 'long' : 'short'}`;
-          if (!gl.hasImage(id)) gl.addImage(id, cab(c[key], c.edge, front, long), { pixelRatio: RATIO });
+    for (const kind of ['long', 'regional', 'suburban'] as const)
+      for (const key of ['ontime', 'late', 'verylate', 'unknown'] as const)
+        for (const front of [true, false]) {
+          const id = `${kind}-${key}-${front ? 'front' : 'rear'}`;
+          const broad = key === 'late' || key === 'verylate';
+          if (!gl.hasImage(id)) gl.addImage(id, cab(TRAIN[kind], rimOf(this.theme, kind, key), front, kind === 'long', broad ? 6 : 3.5), { pixelRatio: RATIO });
         }
     if (!gl.hasImage('alarm')) gl.addImage('alarm', alarm(c.verylate, c.edge), { pixelRatio: RATIO });
     for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'rears', 'picked', 'ghost', 'me', 'hubs']) gl.addSource(id, { type: 'geojson', data: empty });
@@ -408,8 +418,10 @@ export class TrainMap {
     const thick = (z5: number, z10: number, z15: number): ExpressionSpecification => ['interpolate', ['linear'], ['zoom'], 5, z5, 10, z10, 15, z15];
     const WIDTH = [5.2, 7.8, 12] as const;
     const scaled = (by: number, plus = 0) => thick(WIDTH[0] * by + plus, WIDTH[1] * by + plus, WIDTH[2] * by + plus);
-    const status = (change: (hex: string) => string): ExpressionSpecification =>
-      ['match', ['get', 'status'], 'ontime', change(c.ontime), 'late', change(c.late), 'verylate', change(c.verylate), change(c.unknown)];
+    const livery = (change: (hex: string) => string): ExpressionSpecification =>
+      ['match', ['get', 'kind'], 'long', change(TRAIN.long), 'regional', change(TRAIN.regional), change(TRAIN.suburban)];
+    const broad = (base: number, wide: number): ExpressionSpecification => ['match', ['get', 'status'], ['late', 'verylate'], wide, base];
+    const rims: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 5, broad(WIDTH[0] * 1.35, WIDTH[0] * 1.6), 10, broad(WIDTH[1] * 1.35, WIDTH[1] * 1.6), 15, broad(WIDTH[2] * 1.35, WIDTH[2] * 1.6)];
     const sorted: { 'line-join': 'round'; 'line-sort-key': ExpressionSpecification } = { 'line-join': 'round', 'line-sort-key': ['get', 'delay'] };
     // A red glow under badly delayed trains, and an accent glow under the picked one.
     gl.addLayer({ id: 'trouble', type: 'circle', source: 'trains', filter: ['==', ['get', 'status'], 'verylate'], paint: { 'circle-radius': thick(15, 24, 40), 'circle-color': c.verylate, 'circle-opacity': 0.28, 'circle-blur': 0.75, 'circle-pitch-alignment': 'map' } });
@@ -417,18 +429,18 @@ export class TrainMap {
     gl.addLayer({ id: 'halo', type: 'line', source: 'bodies', filter: ['==', ['get', 'picked'], true], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': c.pick, 'line-width': scaled(1.35, 6) } });
     // The train itself: shadow, pale shell, painted body, then light along the roof.
     gl.addLayer({ id: 'shadow', type: 'line', source: 'bodies', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#060a14', 'line-width': scaled(1.5, 1), 'line-blur': 4, 'line-opacity': 0.3, 'line-translate': [0, 2.5] } });
-    gl.addLayer({ id: 'case', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': c.edge, 'line-width': scaled(1.35) } });
-    gl.addLayer({ id: 'bodies', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': status((hex) => shade(hex, -0.16)), 'line-width': scaled(1) } });
-    gl.addLayer({ id: 'roof', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': status((hex) => shade(hex, 0.32)), 'line-width': scaled(0.62), 'line-blur': scaled(0.26) } });
+    gl.addLayer({ id: 'case', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': ['get', 'rim'], 'line-width': rims } });
+    gl.addLayer({ id: 'bodies', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': livery((hex) => shade(hex, -0.14)), 'line-width': scaled(1) } });
+    gl.addLayer({ id: 'roof', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': livery((hex) => shade(hex, 0.32)), 'line-width': scaled(0.62), 'line-blur': scaled(0.26) } });
     // Joins between carriages, once there is room to see them.
-    gl.addLayer({ id: 'joins', type: 'line', source: 'bodies', minzoom: 8, layout: sorted, paint: { 'line-color': c.edge, 'line-width': scaled(1), 'line-dasharray': [0.14, 1.9], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0, 9, 0.9] } });
+    gl.addLayer({ id: 'joins', type: 'line', source: 'bodies', minzoom: 8, layout: sorted, paint: { 'line-color': ['match', ['get', 'kind'], 'regional', '#ffffff', '#30384a'], 'line-width': scaled(1), 'line-dasharray': [0.14, 1.9], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0, 9, 0.9] } });
     gl.addLayer(this.solid);
     const end = (id: string, source: string, side: string): Parameters<MapLibre['addLayer']>[0] => ({
       id,
       type: 'symbol',
       source,
       layout: {
-        'icon-image': ['concat', ['get', 'status'], `-${side}-`, ['get', 'shape']],
+        'icon-image': ['concat', ['get', 'kind'], '-', ['get', 'status'], `-${side}`],
         'icon-anchor': 'bottom',
         'icon-rotate': ['get', 'bearing'],
         'icon-rotation-alignment': 'map',
@@ -454,7 +466,7 @@ export class TrainMap {
       type: 'symbol',
       source: 'trains',
       minzoom: 6.5,
-      layout: { 'text-field': ['format', ['get', 'name'], {}, ['get', 'note'], { 'font-scale': 0.88 }], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.5], 'text-anchor': 'top', 'text-optional': true, 'symbol-sort-key': ['-', 0, ['get', 'delay']] },
+      layout: { 'text-field': ['format', ['get', 'name'], {}, ['get', 'late'], { 'text-color': ['match', ['get', 'status'], 'verylate', c.verylate, c.lateText] }, ['get', 'note'], { 'font-scale': 0.88 }], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.5], 'text-anchor': 'top', 'text-optional': true, 'symbol-sort-key': ['-', 0, ['get', 'delay']] },
       paint: { 'text-color': c.text, 'text-halo-color': c.edge, 'text-halo-width': 1.6 },
     });
     gl.addLayer({ id: 'ghost', type: 'circle', source: 'ghost', paint: { 'circle-radius': 9, 'circle-color': c.pick, 'circle-stroke-color': c.text, 'circle-stroke-width': 3 } });
@@ -506,11 +518,11 @@ export class TrainMap {
       const length = trainLength(t.kind, zoom) * (this.deep ? Math.max(1, 1.9 - Math.max(0, zoom - 5) * 0.15) : 1);
       const line = bodyOf(t, now, length);
       const head = line[line.length - 1];
-      const properties = { id: t.id, name: t.name, status: statusOf(t.delay), shape: t.kind === 'long' ? 'long' : 'short', bearing: bearingOf(line[line.length - 2], head) ?? positionOf(t, now).bearing, delay: t.delay ?? -100, picked: t.id === pickedId, note: zoom >= 11 ? standing(t, now) : '' };
+      const properties = { id: t.id, name: t.name, status: statusOf(t.delay), kind: t.kind, rim: rimOf(this.theme, t.kind, statusOf(t.delay)), late: (t.delay ?? 0) >= 6 ? ` +${t.delay}` : '', bearing: bearingOf(line[line.length - 2], head) ?? positionOf(t, now).bearing, delay: t.delay ?? -100, picked: t.id === pickedId, note: zoom >= 11 ? standing(t, now) : '' };
       bodies.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } });
       heads.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: head } });
       if (this.deep)
-        solid.push({ slices: coaches(line, width, t.kind === 'long', zoom >= (this.light ? 13 : 8.5)), livery: shade(COLORS[this.theme][properties.status], -0.14), heights: this.rest(t, now, length) });
+        solid.push({ slices: coaches(line, width, t.kind === 'long', zoom >= (this.light ? 13 : 8.5)), side: TRAIN[t.kind], roof: shade(TRAIN[t.kind], -0.1), band: statusOf(t.delay) === 'ontime' ? shade(TRAIN[t.kind], -0.05) : properties.rim, heights: this.rest(t, now, length) });
       rears.push({ type: 'Feature', properties: { ...properties, bearing: bearingOf(line[1], line[0]) ?? properties.bearing + 180 }, geometry: { type: 'Point', coordinates: line[0] } });
     }
     if (this.slopes.size > 400) this.slopes.clear();

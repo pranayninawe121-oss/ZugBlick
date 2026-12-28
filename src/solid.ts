@@ -3,9 +3,9 @@
 import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MapLibre } from 'maplibre-gl';
 import type { Paint, Slice } from './coaches.ts';
 
-export interface SolidTrain { slices: Slice[]; /** Track height in metres at even steps from tail to front. */ heights: number[]; livery: string }
+export interface SolidTrain { slices: Slice[]; /** Track height in metres at even steps from tail to front. */ heights: number[]; side: string; roof: string; band: string }
 
-const PAINT: Record<Exclude<Paint, 'livery'>, string> = { pearl: '#f4f6fa', glass: '#121826', under: '#2a3040' };
+const GLASS = '#121826', UNDER = '#2a3040';
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
 
 const VERTEX = `#version 300 es
@@ -98,15 +98,15 @@ function build(trains: SolidTrain[], ox: number, oy: number, up: number, light: 
   for (const t of trains) for (const s of t.slices) size += ((s.ring.length - 1) * 6 + (s.ring.length - 3) * 3) * 6;
   const out = new Float32Array(size);
   let n = 0;
-  for (const { slices, heights, livery } of trains) {
+  for (const { slices, heights, side, roof, band } of trains) {
     const last = heights.length - 1;
     const groundAt = (share: number) => {
       const i = Math.min(last - 1, Math.floor(share * last));
       return heights[i] + (heights[i + 1] - heights[i]) * (share * last - i);
     };
-    const body = rgb(livery);
+    const paints: Record<Paint, number[]> = { side: rgb(side), roof: rgb(roof), band: rgb(band), glass: rgb(GLASS), under: rgb(UNDER) };
     for (const { ring, share, base, top, paint } of slices) {
-      const color = paint === 'livery' ? body : rgb(PAINT[paint]);
+      const color = paints[paint];
       const at = ring.map((p, i) => {
         const { x, y } = MercatorCoordinate.fromLngLat(p);
         const ground = groundAt(share[i]);

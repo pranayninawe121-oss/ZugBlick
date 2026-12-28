@@ -68,7 +68,8 @@ The credits appear on the map by themselves. Keep them. Satellite photos show ab
 ## What to know about accuracy
 
 - Positions are estimated from the latest stop times, assuming even speed between stops. They are not GPS.
-- Grey trains have no live data. They are shown where the timetable puts them.
+- A train's body shows its kind: white for long distance, red for regional, yellow for S-Bahn. Its outline shows the delay: orange from 6 minutes, red from 20.
+- Trains with a grey outline have no live data. They are shown where the timetable puts them.
 - Up to 5 minutes counts as on time, as in DB's own punctuality figures.
 - Trains from all operators are included. The train panel names the operator.
 - Germany-wide view shows long-distance trains. Regional trains appear from zoom 7 and S-Bahn from 8.5.

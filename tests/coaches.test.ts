@@ -12,7 +12,7 @@ test('builds closed slices that stack without gaps', () => {
     assert.ok(s.top > s.base && s.ring.every((p) => p.every(Number.isFinite)));
   }
   assert.equal(Math.max(...all.map((s) => s.top)).toFixed(1), (18 * 1.05).toFixed(1));
-  assert.ok(new Set(all.map((s) => s.paint)).size === 4);
+  assert.ok(new Set(all.map((s) => s.paint)).size === 5);
 });
 test('stays on its stretch of track and keeps its width', () => {
   const points = coaches(line, 0.018, true, true).flatMap((s) => s.ring);

@@ -2,7 +2,8 @@
 // Each carriage is its own shape, so the train bends with the line.
 import { along, km, type LngLat } from './model.ts';
 
-export type Paint = 'livery' | 'pearl' | 'glass' | 'under';
+/** The band low on the side shows the delay. */
+export type Paint = 'roof' | 'side' | 'band' | 'glass' | 'under';
 /** `share` says how far along the train each corner is, from 0 at the tail to 1 at the front. */
 export interface Slice { ring: LngLat[]; share: number[]; base: number; top: number; paint: Paint }
 
@@ -11,18 +12,18 @@ interface Tier { paint: Paint; from: number; to: number; wide: number; back: num
 
 const FULL: Tier[] = [
   { paint: 'under', from: 0, to: 0.12, wide: 0.86, back: 0.12 },
-  { paint: 'livery', from: 0.12, to: 0.24, wide: 1, back: 0 },
-  { paint: 'pearl', from: 0.24, to: 0.5, wide: 1, back: 0.1 },
+  { paint: 'band', from: 0.12, to: 0.26, wide: 1, back: 0 },
+  { paint: 'side', from: 0.26, to: 0.5, wide: 1, back: 0.1 },
   { paint: 'glass', from: 0.5, to: 0.64, wide: 0.99, back: 0.42 },
   { paint: 'glass', from: 0.64, to: 0.77, wide: 0.96, back: 0.85 },
-  { paint: 'pearl', from: 0.77, to: 0.86, wide: 0.93, back: 1.3 },
-  { paint: 'livery', from: 0.86, to: 1, wide: 0.82, back: 1.65 },
+  { paint: 'side', from: 0.77, to: 0.86, wide: 0.93, back: 1.3 },
+  { paint: 'roof', from: 0.86, to: 1, wide: 0.82, back: 1.65 },
 ];
 /** From far away only the main shapes can be seen. */
 const PLAIN: Tier[] = [
-  { paint: 'pearl', from: 0, to: 0.48, wide: 1, back: 0 },
+  { paint: 'band', from: 0, to: 0.48, wide: 1, back: 0 },
   { paint: 'glass', from: 0.48, to: 0.72, wide: 0.97, back: 0.45 },
-  { paint: 'livery', from: 0.72, to: 1, wide: 0.92, back: 0.8 },
+  { paint: 'roof', from: 0.72, to: 1, wide: 0.92, back: 0.8 },
 ];
 
 /**
