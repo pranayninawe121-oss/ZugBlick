@@ -1,8 +1,9 @@
 import { Map as MapLibre, setWorkerCount, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource, type StyleSpecification } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Feature, FeatureCollection } from 'geojson';
-import { bodyOf, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
-import { coaches } from './coaches.ts';
+import { along, bodyOf, km, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
+import { coaches, slope } from './coaches.ts';
+import { SolidLayer, type SolidTrain } from './solid.ts';
 import { type Sight } from './extras.ts';
 import outline from './germany.json';
 
@@ -302,6 +303,9 @@ export class TrainMap {
   private stops: Place[] = [];
   private me: LngLat | null = null;
   private hubs: HubMark[] = [];
+  private solid = new SolidLayer();
+  /** The slope each train lay on when last drawn. */
+  private slopes = new Map<string, { tail: number; head: number; when: number }>();
 
   static async create(theme: Theme, kind: MapKind, view: { center: LngLat; zoom: number }): Promise<TrainMap> {
     const tone = toneOf(theme, kind);
@@ -341,7 +345,7 @@ export class TrainMap {
     // In 3D, solid trains replace the painted ones. Their icons stay, unseen, so taps still find them.
     for (const id of ['halo', 'case', 'bodies', 'roof', 'joins']) gl.setLayoutProperty(id, 'visibility', this.deep ? 'none' : 'visible');
     for (const id of ['trains', 'rears']) gl.setPaintProperty(id, 'icon-opacity', this.deep ? 0 : 1);
-    gl.setLayoutProperty('solid', 'visibility', this.deep ? 'visible' : 'none');
+    if (!this.deep) this.solid.set([]);
   }
 
   /** Real hills and a tilted view, on whatever map type is showing. */
@@ -374,7 +378,7 @@ export class TrainMap {
           if (!gl.hasImage(id)) gl.addImage(id, cab(c[key], c.edge, front, long), { pixelRatio: RATIO });
         }
     if (!gl.hasImage('alarm')) gl.addImage('alarm', alarm(c.verylate, c.edge), { pixelRatio: RATIO });
-    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'rears', 'solid', 'picked', 'ghost', 'me', 'hubs']) gl.addSource(id, { type: 'geojson', data: empty });
+    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'rears', 'picked', 'ghost', 'me', 'hubs']) gl.addSource(id, { type: 'geojson', data: empty });
 
     gl.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': c.route, 'line-width': 4, 'line-opacity': 0.75 } });
     gl.addLayer({ id: 'stations', type: 'circle', source: 'stations', minzoom: 7, paint: { 'circle-radius': 4, 'circle-color': c.edge, 'circle-stroke-color': c.text, 'circle-stroke-width': 1.5 } });
@@ -397,18 +401,7 @@ export class TrainMap {
     gl.addLayer({ id: 'roof', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': status((hex) => shade(hex, 0.32)), 'line-width': scaled(0.62), 'line-blur': scaled(0.26) } });
     // Joins between carriages, once there is room to see them.
     gl.addLayer({ id: 'joins', type: 'line', source: 'bodies', minzoom: 8, layout: sorted, paint: { 'line-color': c.edge, 'line-width': scaled(1), 'line-dasharray': [0.14, 1.9], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0, 9, 0.9] } });
-    gl.addLayer({
-      id: 'solid',
-      type: 'fill-extrusion',
-      source: 'solid',
-      layout: { visibility: 'none' },
-      paint: {
-        'fill-extrusion-color': ['match', ['get', 'paint'], 'pearl', '#f4f6fa', 'glass', '#121826', 'under', '#2a3040', status((hex) => shade(hex, -0.14))],
-        'fill-extrusion-base': ['get', 'base'],
-        'fill-extrusion-height': ['get', 'top'],
-        'fill-extrusion-vertical-gradient': false,
-      },
-    });
+    gl.addLayer(this.solid);
     const end = (id: string, source: string, side: string): Parameters<MapLibre['addLayer']>[0] => ({
       id,
       type: 'symbol',
@@ -478,7 +471,8 @@ export class TrainMap {
     const bodies: Feature[] = [];
     const heads: Feature[] = [];
     const rears: Feature[] = [];
-    const solid: Feature[] = [];
+    const solid: SolidTrain[] = [];
+    const slopes: typeof this.slopes = new Map();
     // As wide as the painted trains look on the flat map.
     const width = kmPerPixel(zoom) * Math.min(12, 5.2 + Math.max(0, zoom - 5) * 0.65);
     for (const t of trains) {
@@ -490,15 +484,29 @@ export class TrainMap {
       bodies.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } });
       heads.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: head } });
       if (this.deep)
-        for (const { ring, base, top, paint } of coaches(line, width, t.kind === 'long', zoom >= 8.5))
-          solid.push({ type: 'Feature', properties: { status: properties.status, base, top, paint }, geometry: { type: 'Polygon', coordinates: [ring] } });
+        solid.push({ slices: coaches(line, width, t.kind === 'long', zoom >= 8.5), livery: shade(COLORS[this.theme][properties.status], -0.14), ...this.rest(t.id, line, slopes) });
       rears.push({ type: 'Feature', properties: { ...properties, bearing: bearingOf(line[1], line[0]) ?? properties.bearing + 180 }, geometry: { type: 'Point', coordinates: line[0] } });
     }
     this.set('bodies', { type: 'FeatureCollection', features: bodies });
-    if (this.deep) this.set('solid', { type: 'FeatureCollection', features: solid });
+    this.slopes = slopes;
+    if (this.deep && this.ready) this.solid.set(solid);
     this.set('rears', { type: 'FeatureCollection', features: rears });
     this.set('trains', { type: 'FeatureCollection', features: heads });
     this.set('picked', alone ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: alone } }] } : empty);
+  }
+
+  /** The slope a train lies on. It eases towards the ground, so nothing jumps when finer heights load. */
+  private rest(id: string, line: LngLat[], slopes: typeof this.slopes) {
+    const dist = [0];
+    for (let i = 1; i < line.length; i++) dist.push(dist[i - 1] + km(line[i - 1], line[i]));
+    const goal = slope(Array.from({ length: 9 }, (_, i) => this.gl.queryTerrainElevation(along(line, dist, i / 8).at) ?? 0));
+    const when = performance.now();
+    const last = this.slopes.get(id);
+    const near = last && Math.abs(last.tail - goal.tail) < 40 && Math.abs(last.head - goal.head) < 40;
+    const by = near ? 1 - Math.exp((last.when - when) / 500) : 1;
+    const now = { tail: last ? last.tail + (goal.tail - last.tail) * by : goal.tail, head: last ? last.head + (goal.head - last.head) * by : goal.head, when };
+    slopes.set(id, now);
+    return { tail: now.tail, head: now.head };
   }
 
   /** Where the selected train will be at the time chosen on the slider. */

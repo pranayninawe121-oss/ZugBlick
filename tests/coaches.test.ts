@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { coaches } from '../src/coaches.ts';
+import { coaches, slope } from '../src/coaches.ts';
 import { km, type LngLat } from '../src/model.ts';
 
 const line: LngLat[] = [[13, 52], [13.005, 52]]; // Heading east, about 340 m.
@@ -28,4 +28,19 @@ test('slopes back at the front only', () => {
 test('is simpler from far away, and copes with a standing point', () => {
   assert.ok(coaches(line, 0.018, true, false).length < coaches(line, 0.018, true, true).length / 2);
   assert.deepEqual(coaches([[13, 52], [13, 52]], 0.018, true, true), []);
+});
+test('lies on one slope that crosses a river like a bridge', () => {
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+  const hill = slope([10, 11, 12, 13, 14]);
+  near(hill.tail, 10); near(hill.head, 14);
+  const river = slope([20, 20, 12, 20, 20]);
+  near(river.tail, 20); near(river.head, 20);
+  const bank = [20, 20, 20, 12, 12], { tail, head } = slope(bank);
+  bank.forEach((h, i) => assert.ok(tail + ((head - tail) * i) / 4 >= h - 1e-9));
+});
+test('knows how far along the train every corner is', () => {
+  for (const { ring, share } of coaches(line, 0.018, true, true)) {
+    assert.equal(share.length, ring.length);
+    ring.forEach((p, i) => assert.ok(Math.abs((p[0] - 13) / 0.005 - share[i]) < 0.01));
+  }
 });

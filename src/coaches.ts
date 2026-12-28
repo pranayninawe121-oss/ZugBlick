@@ -1,9 +1,10 @@
 // Solid trains for the 3D map, built from stacked slices. No DOM and no network.
-// Each carriage is its own shape, so it sits on the ground where it is and the train bends with the line.
+// Each carriage is its own shape, so the train bends with the line.
 import { along, km, type LngLat } from './model.ts';
 
 export type Paint = 'livery' | 'pearl' | 'glass' | 'under';
-export interface Slice { ring: LngLat[]; base: number; top: number; paint: Paint }
+/** `share` says how far along the train each corner is, from 0 at the tail to 1 at the front. */
+export interface Slice { ring: LngLat[]; share: number[]; base: number; top: number; paint: Paint }
 
 /** One layer of a carriage: from and to in heights, how wide, and how far its front sits back, in widths. */
 interface Tier { paint: Paint; from: number; to: number; wide: number; back: number }
@@ -50,6 +51,8 @@ export function coaches(line: LngLat[], width: number, sleek: boolean, detail: b
     const squash = Math.cos((a[1] * Math.PI) / 180);
     const side = [-east[1] / squash, east[0] * squash];
     const point = (x: number, y: number): LngLat => [a[0] + east[0] * x + side[0] * y, a[1] + east[1] * x + side[1] * y];
+    const start = n * each + (n ? gap / 2 : 0);
+    const shareAt = (x: number) => Math.min(1, Math.max(0, (start + x) / total));
     const front = n === count - 1;
     const rear = n === 0;
 
@@ -73,17 +76,38 @@ export function coaches(line: LngLat[], width: number, sleek: boolean, detail: b
         if (nose) marks.push(end - nose * (1 - (i - 1) / steps));
       }
       const xs = [...new Set(marks)].filter((x) => x >= tailBack && x <= end).sort((p, q) => p - q);
-      const ring = [...xs.map((x) => point(x, -halfAt(x))), ...xs.reverse().map((x) => point(x, halfAt(x)))];
+      const back = [...xs].reverse();
+      const ring = [...xs.map((x) => point(x, -halfAt(x))), ...back.map((x) => point(x, halfAt(x)))];
       ring.push(ring[0]);
-      out.push({ ring, base: tier.from * tall, top: tier.to * tall, paint: tier.paint });
+      out.push({ ring, share: [...xs, ...back, xs[0]].map(shareAt), base: tier.from * tall, top: tier.to * tall, paint: tier.paint });
     }
     // The bellows between two carriages.
     if (detail && !front) {
       const reach = gap + width * 0.1;
-      const ring = [point(length - width * 0.05, -width * 0.36), point(length + reach, -width * 0.36), point(length + reach, width * 0.36), point(length - width * 0.05, width * 0.36)];
+      const from = length - width * 0.05;
+      const ring = [point(from, -width * 0.36), point(length + reach, -width * 0.36), point(length + reach, width * 0.36), point(from, width * 0.36)];
       ring.push(ring[0]);
-      out.push({ ring, base: 0, top: tall * 0.8, paint: 'under' });
+      out.push({ ring, share: [from, length + reach, length + reach, from, from].map(shareAt), base: 0, top: tall * 0.8, paint: 'under' });
     }
   }
   return out;
+}
+
+/**
+ * One straight slope for a whole train, from ground heights at even steps from tail to front.
+ * It rests on the highest ground, so the train crosses a river or a ditch as if on a bridge.
+ */
+export function slope(heights: number[]): { tail: number; head: number } {
+  const n = heights.length;
+  const mean = heights.reduce((a, b) => a + b, 0) / n;
+  let up = 0;
+  let across = 0;
+  heights.forEach((h, i) => {
+    const x = n > 1 ? i / (n - 1) - 0.5 : 0;
+    up += x * (h - mean);
+    across += x * x;
+  });
+  const rise = across ? up / across : 0;
+  const lift = Math.max(...heights.map((h, i) => h - mean - rise * (n > 1 ? i / (n - 1) - 0.5 : 0)));
+  return { tail: mean - rise / 2 + lift, head: mean + rise / 2 + lift };
 }

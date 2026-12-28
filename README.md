@@ -85,7 +85,8 @@ The credits appear on the map by themselves. Keep them. Satellite photos show ab
 | `src/extras.ts` | Connections, passing trains, logbook, guesses, sunrise |
 | `src/history.ts`, `scripts/history.py` | Past punctuality |
 | `src/disruptions.ts` | The big stations and how badly each is doing |
-| `src/coaches.ts` | Solid trains for the 3D view |
+| `src/coaches.ts` | Shapes of the solid trains in the 3D view |
+| `src/solid.ts` | Draws them, each on one smooth slope |
 | `src/train.ts` | The logo |
 | `src/flaps.ts` | The flipping departure times |
 | `src/style.css` | Look and layout |
