@@ -294,7 +294,7 @@ try {
     await shot(`${label}-near`);
     await page.locator('[data-tab=home]').click();
     await page.getByRole('button', { name: 'About', exact: true }).click();
-    await text('It is an independent project');
+    await text('an independent, non-commercial project');
     await text('Created by Pranay Ninawe');
     await shot(`${label}-about`);
     await page.getByRole('button', { name: 'Close' }).click();
@@ -418,7 +418,7 @@ try {
     await text(/Nächster Halt Potsdam Hbf/); await page.waitForTimeout(500); await read(); await shot('de-train');
     for (const kit of ['Teilen', 'Eintragen', 'Tippen']) { await page.locator('.kit').getByRole('button', { name: kit }).click(); await read(); }
     await page.getByRole('button', { name: 'Schließen' }).click();
-    await page.getByRole('button', { name: 'Über die App' }).click(); await read(); await shot('de-about');
+    await page.getByRole('button', { name: 'Über die App' }).click(); await read(); await shot('de-about'); await page.locator('#sheet').evaluate((n) => [n, ...n.querySelectorAll('*')].find((x) => x.scrollHeight > x.clientHeight + 200 && getComputedStyle(x).overflowY !== 'visible')?.scrollBy(0, 700)); await page.waitForTimeout(300); await shot('de-about-2');
     const left = words.join(' ').replaceAll('Repairs on the line <b>near Hannover</b>', '').match(/\b(the|train|trains|station|stop|late|from|min to|with|your|loading|show|cancelled|delay|platform)\b/gi) ?? [];
     assert.deepEqual(left, [], 'no English left');
     await page.getByRole('button', { name: 'Switch to English' }).click();
