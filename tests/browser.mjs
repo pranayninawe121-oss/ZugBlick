@@ -91,6 +91,7 @@ async function start(size, hash = '') {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && /layer|paint|layout|sprite.*missing|expected/i.test(m.text())) errors.push(m.text()); });
   const STYLE = hash === '#style' ? MAP_STYLE : null;
+  await page.route('**/history.json', (route) => route.fulfill({ json: { from: '2026-09-01', to: '2026-11-30', stations: ['Berlin Hauptbahnhof', 'Hannover Hbf'], trains: { 'ICE 641': [[0, 80, 45, 5, 7, 31], [1, 80, 20, 4, 3, 18]] } } }));
   await page.route(/^https:/, (route) => {
     const url = new URL(route.request().url()), q = url.searchParams;
     if (STYLE && url.pathname.startsWith('/styles/')) return route.fulfill({ json: STYLE, headers: { 'access-control-allow-origin': '*' } });
@@ -122,8 +123,13 @@ try {
     await text('Stop cancelled');
     await text('Platform 11, not 7');
     await text('Repairs on the line <b>near Hannover</b>');
+    await text('Late 60% of the time');
+    await text('At Berlin Hbf, on 80 days from September to November.');
     await page.waitForTimeout(1500);
     await shot(`${label}-train`);
+    await page.locator('.past').scrollIntoViewIfNeeded();
+    await shot(`${label}-past`);
+    await page.locator('.body').first().evaluate((node) => { node.scrollTop = 0; });
     assert.match(page.url(), /#train=t_de-DELFI_641/);
     // Look ahead on the route slider, then come back.
     const slider = page.getByRole('slider');

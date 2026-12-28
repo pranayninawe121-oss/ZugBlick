@@ -1,0 +1,46 @@
+name: Update punctuality history
+# The archive publishes each month on the 2nd or 3rd.
+on:
+  schedule:
+    - cron: '20 5 5 * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [scripts/history.py, .github/workflows/history.yml]
+permissions:
+  contents: write
+  actions: write
+concurrency: history
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install duckdb==2.0.1
+      - name: Download the last three months
+        run: |
+          mkdir -p archive
+          for back in 1 2 3; do
+            month=$(date -d "$(date +%Y-%m-01) -$back month" +%Y-%m)
+            curl -fsSL --retry 3 -o "archive/$month.parquet" \
+              "https://huggingface.co/datasets/piebro/deutsche-bahn-data/resolve/main/monthly_processed_data/data-$month.parquet" \
+              || { echo "::warning::$month is not available"; rm -f "archive/$month.parquet"; }
+          done
+      - run: python scripts/history.py archive/*.parquet
+      - name: Publish if it changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add public/history.json
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Update punctuality history'
+          git pull --rebase
+          git push
+          # A push made by a workflow does not start other workflows, so start the site build here.
+          gh workflow run pages.yml

@@ -9,6 +9,7 @@ import {
   connection, describeView, findStop, isDay, passing, points, record, remember, totals, tripKm, TIGHT,
   type Guess, type LogEntry, type Seen, type Verdict,
 } from './extras.ts';
+import { outdated, pastAt, type History } from './history.ts';
 import { APP_NAME } from './name.ts';
 import { logo } from './train.ts';
 import {
@@ -180,13 +181,30 @@ function rebuild(now: number) {
 
 /** Notes how late saved trains are, on this device only, to build up a picture over time. */
 function noteDelays() {
-  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
+  const day = today();
   for (const s of saved) {
     const train = s.type === 'train' && trains.find((t) => t.name === s.name);
     if (train && train.delay !== null) seen = remember(seen, train.name, day, train.delay);
   }
   store('seen', JSON.stringify(seen));
 }
+
+let pastData: History | null = null;
+let historyAsked = false;
+/** Past punctuality is one file, fetched the first time it is needed. */
+async function loadHistory() {
+  if (historyAsked) return;
+  historyAsked = true;
+  try {
+    const response = await fetch('./history.json', { signal: AbortSignal.timeout(20_000) });
+    if (!response.ok) return;
+    const data = (await response.json()) as History;
+    if (!data.trains || !data.stations) return;
+    pastData = data;
+    render();
+  } catch { /* The app works without it. */ }
+}
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
 
 /** Brings logbook trips and guesses up to date with what a train's stop list now says. */
 function settle(id: string, stops: Place[]) {
@@ -483,6 +501,7 @@ function open(next: View, push = true) {
   }
   render(true);
   draw();
+  if (next.type === 'train') void loadHistory();
   if (next.type !== 'home' && next.type !== 'about' && next.type !== 'near') void loadDetail(true);
 }
 
@@ -737,6 +756,7 @@ function trainView(id: string, name: string): Child[] {
     trainTools(),
     formView(stops),
     !dead && !form && slider(stops),
+    !form && pastCard(name, stops),
     el('div', { class: 'inset' },
       detailError && el('p', { class: 'alert' }, detailError),
       ...alerts.map((a) => el('p', { class: 'alert' }, a)),
@@ -759,6 +779,29 @@ function arrivalCard(stops: Place[]): Child {
     el('strong', {}, time(stop.arrival)),
     el('span', {}, [minutes > 0 && wait, late].filter(Boolean).join(', ')),
     track(stop) && el('small', {}, track(stop)));
+}
+
+/** How often this train has been late, at the shared stop or else at the end of the line. */
+function pastCard(name: string, stops: Place[]): Child {
+  if (!pastData || view.type !== 'train') return null;
+  const wanted = view.to ?? [...stops].reverse().map((s) => stationName(s.name)).find((s) => pastAt(pastData!, name, s));
+  const past = wanted && pastAt(pastData, name, wanted);
+  if (!past) return null;
+  const month = new Intl.DateTimeFormat('en-GB', { month: 'long', timeZone: 'UTC' });
+  const from = month.format(Date.parse(pastData.from));
+  const to = month.format(Date.parse(pastData.to));
+  const part = (count: number, status: Status) => count > 0 && el('span', { class: status, style: `flex-grow:${count}` });
+  const min = (n: number) => (n > 0 ? `${n} min late` : 'on time');
+  return el('section', { class: 'past' },
+    el('h2', {}, `Late ${past.share}% of the time`),
+    el('p', {}, `At ${wanted}, on ${past.days} days ${from === to ? `in ${from}` : `from ${from} to ${to}`}.`),
+    el('div', { class: 'bar', 'aria-hidden': 'true' }, part(past.ran - past.late, 'ontime'), part(past.late, 'late'), part(past.cancelled, 'verylate')),
+    el('ul', {},
+      el('li', {}, el('i', { class: 'ontime' }), `On time on ${past.ran - past.late} days`),
+      el('li', {}, el('i', { class: 'late' }), `6 min late or more on ${past.late}`),
+      past.cancelled > 0 && el('li', {}, el('i', { class: 'verylate' }), `Cancelled on ${past.cancelled}`)),
+    el('p', {}, `Usually ${min(past.typical)}. One day in ten, ${past.bad} min or more.`),
+    outdated(pastData, today()) && el('p', { class: 'note' }, 'These figures are from before the December timetable change. This train may run differently now.'));
 }
 
 function trainTools(): HTMLElement {
@@ -1056,6 +1099,7 @@ function aboutView(): Child[] {
       el('p', {}, 'Timetables and live times come from ', link('https://transitous.org/', 'Transitous'), ', a volunteer service. See its ',
         link('https://transitous.org/sources/', 'data sources and licences'), '. The map is by ', link('https://openfreemap.org/', 'OpenFreeMap'), ' with ',
         link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors'), '. The country outline is from Natural Earth. ', link('./licences.txt', 'Software licences'), '.'),
+      el('p', {}, 'Past punctuality covers long-distance trains. It comes from the ', link('https://huggingface.co/datasets/piebro/deutsche-bahn-data', 'Deutsche Bahn Data archive'), ', built from DB’s open timetable data (', link('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0'), ', Deutsche Bahn), and is summarised here. A train without a reported delay counts as on time.'),
       el('p', {}, 'If you find this useful, consider ', link('https://transitous.org/', 'supporting Transitous'), '.'),
       REPO && el('p', {}, 'See the ', link(REPO, 'source code'), ' or ', link(`${REPO}/issues`, 'report a problem or get in touch'), '.'),
       el('h2', {}, 'Privacy'),

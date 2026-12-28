@@ -196,6 +196,18 @@ select { font: inherit; font-size: 1rem; font-weight: 560; color: var(--ink); ba
 .entries .badge { grid-column: 2; grid-row: 1 / span 2; } .drop { grid-column: 3; grid-row: 1 / span 2; width: 40px; height: 40px; display: grid; place-items: center; color: var(--muted); padding: 0; }
 .drop svg { width: 16px; height: 16px; }
 
+/* ------------------------------------------------ past punctuality */
+.past { padding: 4px 20px 16px; border-bottom: 1px solid var(--hair); }
+.body .past h2 { margin: 14px 0 2px; font-size: 1.3rem; font-weight: 720; font-stretch: 112%; letter-spacing: -.02em; }
+.past p { margin: 0; line-height: 1.45; } .past h2 + p { color: var(--muted); }
+.past .bar { margin: 12px 0 10px; height: 14px; }
+.past .bar span:last-child { border-radius: 3px; min-width: 10px; }
+.past ul { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .94rem; }
+.past li { display: flex; align-items: center; gap: 8px; }
+.past i { width: 10px; height: 10px; border-radius: 3px; background: currentColor; }
+.past i.ontime { color: var(--ontime-fill); } .past i.late { color: var(--late-fill); } .past i.verylate { color: var(--verylate-fill); }
+.past .note { margin-top: 8px; }
+
 /* ------------------------------------------------ delays at a glance: every train in the country, as one train */
 .bar { display: flex; gap: 3px; height: 18px; margin-top: 8px; }
 .bar span { border-radius: 3px; min-width: 10px; background: currentColor; transition: opacity .2s; }

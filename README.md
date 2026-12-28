@@ -10,6 +10,7 @@ Zugblick is independent and has no connection to Deutsche Bahn. The idea comes f
 - **Share your arrival.** Friends open the link and see when you reach your stop, kept up to date.
 - **Check a connection.** Pick two trains and see if the change is safe, tight or missed.
 - **What's that train?** Uses your location to say which train is about to pass.
+- **Past punctuality.** See how often a long-distance train was late at a stop.
 - **Logbook and guesses.** Collect trips, and guess delays against friends. Kept on your device only.
 - **Day and night** follow the sun, or fix one with the button at the top.
 - **Drag the train** on the route slider to see where it will be later.
@@ -46,6 +47,10 @@ Trains come from [Transitous](https://transitous.org/api/), which volunteers run
 
 They can stop serving any app at any time. The app loads trains once a minute, only while the page is visible, and never requests buses.
 
+## Past punctuality
+
+`public/history.json` holds how late each long-distance train was at each stop over the last three months. The **Update punctuality history** workflow rebuilds it on the 5th of every month from the open [Deutsche Bahn Data archive](https://huggingface.co/datasets/piebro/deutsche-bahn-data) (CC BY 4.0, Deutsche Bahn). Nothing is collected from Transitous. To run it by hand, open the Actions tab and choose **Run workflow**. Without the file, the app simply leaves this section out.
+
 ## What to know about accuracy
 
 - Positions are estimated from the latest stop times, assuming even speed between stops. They are not GPS.
@@ -64,6 +69,7 @@ They can stop serving any app at any time. The app loads trains once a minute, o
 | `src/map.ts` | Map colours and how trains are drawn |
 | `src/main.ts` | Panel, search, buttons and refresh |
 | `src/extras.ts` | Connections, passing trains, logbook, guesses, sunrise |
+| `src/history.ts`, `scripts/history.py` | Past punctuality |
 | `src/train.ts` | The logo |
 | `src/flaps.ts` | The flipping departure times |
 | `src/style.css` | Look and layout |
