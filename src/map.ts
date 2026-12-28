@@ -1,7 +1,8 @@
 import { Map as MapLibre, setWorkerCount, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource, type StyleSpecification } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Feature, FeatureCollection } from 'geojson';
-import { bodyOf, km, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
+import { bodyOf, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
+import { coaches } from './coaches.ts';
 import { type Sight } from './extras.ts';
 import outline from './germany.json';
 
@@ -337,10 +338,10 @@ export class TrainMap {
     const gl = this.gl;
     if (this.deep && !gl.getSource('ground')) gl.addSource('ground', EXTRA.terrain);
     gl.setTerrain(this.deep ? { source: 'ground', exaggeration: RISE } : null);
-    // Icons float a little above steep ground. In 3D the whole train is painted onto it instead.
-    for (const id of ['case', 'bodies', 'roof']) gl.setLayoutProperty(id, 'line-cap', this.deep ? 'round' : 'butt');
+    // In 3D, solid trains replace the painted ones. Their icons stay, unseen, so taps still find them.
+    for (const id of ['halo', 'case', 'bodies', 'roof', 'joins']) gl.setLayoutProperty(id, 'visibility', this.deep ? 'none' : 'visible');
     for (const id of ['trains', 'rears']) gl.setPaintProperty(id, 'icon-opacity', this.deep ? 0 : 1);
-    gl.setLayoutProperty('screens', 'visibility', this.deep ? 'visible' : 'none');
+    gl.setLayoutProperty('solid', 'visibility', this.deep ? 'visible' : 'none');
   }
 
   /** Real hills and a tilted view, on whatever map type is showing. */
@@ -373,7 +374,7 @@ export class TrainMap {
           if (!gl.hasImage(id)) gl.addImage(id, cab(c[key], c.edge, front, long), { pixelRatio: RATIO });
         }
     if (!gl.hasImage('alarm')) gl.addImage('alarm', alarm(c.verylate, c.edge), { pixelRatio: RATIO });
-    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'rears', 'screens', 'picked', 'ghost', 'me', 'hubs']) gl.addSource(id, { type: 'geojson', data: empty });
+    for (const id of ['route', 'stops', 'stations', 'bodies', 'trains', 'rears', 'solid', 'picked', 'ghost', 'me', 'hubs']) gl.addSource(id, { type: 'geojson', data: empty });
 
     gl.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': c.route, 'line-width': 4, 'line-opacity': 0.75 } });
     gl.addLayer({ id: 'stations', type: 'circle', source: 'stations', minzoom: 7, paint: { 'circle-radius': 4, 'circle-color': c.edge, 'circle-stroke-color': c.text, 'circle-stroke-width': 1.5 } });
@@ -396,7 +397,18 @@ export class TrainMap {
     gl.addLayer({ id: 'roof', type: 'line', source: 'bodies', layout: sorted, paint: { 'line-color': status((hex) => shade(hex, 0.32)), 'line-width': scaled(0.62), 'line-blur': scaled(0.26) } });
     // Joins between carriages, once there is room to see them.
     gl.addLayer({ id: 'joins', type: 'line', source: 'bodies', minzoom: 8, layout: sorted, paint: { 'line-color': c.edge, 'line-width': scaled(1), 'line-dasharray': [0.14, 1.9], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0, 9, 0.9] } });
-    gl.addLayer({ id: 'screens', type: 'line', source: 'screens', layout: { visibility: 'none', 'line-cap': 'round', 'line-sort-key': ['get', 'delay'] }, paint: { 'line-color': '#0a0e18', 'line-width': scaled(0.6) } });
+    gl.addLayer({
+      id: 'solid',
+      type: 'fill-extrusion',
+      source: 'solid',
+      layout: { visibility: 'none' },
+      paint: {
+        'fill-extrusion-color': ['match', ['get', 'paint'], 'pearl', '#f4f6fa', 'glass', '#121826', 'under', '#2a3040', status((hex) => shade(hex, -0.14))],
+        'fill-extrusion-base': ['get', 'base'],
+        'fill-extrusion-height': ['get', 'top'],
+        'fill-extrusion-vertical-gradient': false,
+      },
+    });
     const end = (id: string, source: string, side: string): Parameters<MapLibre['addLayer']>[0] => ({
       id,
       type: 'symbol',
@@ -436,6 +448,8 @@ export class TrainMap {
     gl.addLayer({ id: 'hubs', type: 'circle', source: 'hubs', paint: { 'circle-radius': ['match', ['get', 'level'], 'fine', 7, 15], 'circle-color': ['match', ['get', 'level'], 'heavy', c.verylate, 'some', c.late, c.ontime], 'circle-stroke-color': c.edge, 'circle-stroke-width': 3 } });
     gl.addLayer({ id: 'hubcount', type: 'symbol', source: 'hubs', layout: { 'text-field': ['get', 'count'], 'text-font': ['Noto Sans Bold'], 'text-size': 13, 'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': this.theme === 'dark' ? '#0b0f19' : '#ffffff' } });
     gl.addLayer({ id: 'me', type: 'circle', source: 'me', paint: { 'circle-radius': 7, 'circle-color': c.text, 'circle-stroke-color': c.edge, 'circle-stroke-width': 3 } });
+    // Light from the upper left, so the sides of trains and houses stand apart from their roofs.
+    gl.setLight({ anchor: 'viewport', color: '#ffffff', intensity: 0.32, position: [1.3, 215, 32] });
     this.ready = true;
     this.raise();
     this.setRoute(this.route, this.stops);
@@ -464,26 +478,24 @@ export class TrainMap {
     const bodies: Feature[] = [];
     const heads: Feature[] = [];
     const rears: Feature[] = [];
-    const screens: Feature[] = [];
+    const solid: Feature[] = [];
+    // As wide as the painted trains look on the flat map.
+    const width = kmPerPixel(zoom) * Math.min(12, 5.2 + Math.max(0, zoom - 5) * 0.65);
     for (const t of trains) {
-      const length = trainLength(t.kind, zoom);
+      // Seen at an angle, trains look shorter, so they are drawn longer from far away.
+      const length = trainLength(t.kind, zoom) * (this.deep ? Math.max(1, 1.9 - Math.max(0, zoom - 5) * 0.15) : 1);
       const line = bodyOf(t, now, length);
       const head = line[line.length - 1];
       const properties = { id: t.id, name: t.name, status: statusOf(t.delay), shape: t.kind === 'long' ? 'long' : 'short', bearing: bearingOf(line[line.length - 2], head) ?? positionOf(t, now).bearing, delay: t.delay ?? -100, picked: t.id === pickedId };
       bodies.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: line } });
       heads.push({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: head } });
-      if (this.deep) {
-        // The windscreen: a short dark stretch just behind the front.
-        const [a, b] = [line[line.length - 2], head];
-        const span = Math.max(km(a, b), 1e-6);
-        const back = (d: number): LngLat => { const f = Math.min(1, d / span); return [b[0] + (a[0] - b[0]) * f, b[1] + (a[1] - b[1]) * f]; };
-        const width = kmPerPixel(zoom) * Math.min(12, 5.2 + Math.max(0, zoom - 5) * 0.65);
-        screens.push({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: [back(width * 0.1), back(width * 0.45)] } });
-      }
+      if (this.deep)
+        for (const { ring, base, top, paint } of coaches(line, width, t.kind === 'long', zoom >= 8.5))
+          solid.push({ type: 'Feature', properties: { status: properties.status, base, top, paint }, geometry: { type: 'Polygon', coordinates: [ring] } });
       rears.push({ type: 'Feature', properties: { ...properties, bearing: bearingOf(line[1], line[0]) ?? properties.bearing + 180 }, geometry: { type: 'Point', coordinates: line[0] } });
     }
     this.set('bodies', { type: 'FeatureCollection', features: bodies });
-    if (this.deep) this.set('screens', { type: 'FeatureCollection', features: screens });
+    if (this.deep) this.set('solid', { type: 'FeatureCollection', features: solid });
     this.set('rears', { type: 'FeatureCollection', features: rears });
     this.set('trains', { type: 'FeatureCollection', features: heads });
     this.set('picked', alone ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: alone } }] } : empty);

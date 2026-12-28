@@ -485,6 +485,17 @@ function flyTo(center: LngLat, zoom: number) {
 
 // ---------------------------------------------------------------- ride along
 
+/** In 3D the camera rides beside the train, to show its side and the view past it. */
+const RIDE_ANGLE = 38;
+
+/** Where the ride camera looks. In 3D that is a little behind the front, so the carriages are in view. */
+function rideAt(train: Train, now: number): LngLat {
+  if (!deep) return positionOf(train, now).at;
+  const speed = speedOf(train, now);
+  // The map draws the train a moment after the camera moves, so the camera waits for it.
+  return positionOf(train, now - 80 - (speed ? Math.min(20_000, (0.09 / speed) * 3_600_000) : 0)).at;
+}
+
 function startRide() {
   const train = selectedTrain();
   if (!train) return toast('This train is not on the map right now.');
@@ -497,7 +508,7 @@ function startRide() {
   document.body.classList.add('riding');
   $('toast').hidden = true;
   render();
-  map.gl.easeTo({ center: positionOf(train, now).at, zoom: 15, pitch: flat ? 0 : 62, bearing: ride.bearing, offset: [0, innerHeight * 0.1], duration: flat ? 0 : 1800 });
+  map.gl.easeTo({ center: rideAt(train, now), zoom: deep ? 16 : 15, pitch: flat ? 0 : deep ? 66 : 62, bearing: ride.bearing + (deep && !flat ? RIDE_ANGLE : 0), offset: [0, innerHeight * 0.1], duration: flat ? 0 : 1800 });
   const begin = () => {
     if (ride && !ride.frame) ride.frame = requestAnimationFrame(rideFrame);
   };
@@ -514,7 +525,7 @@ function rideFrame() {
     const turn = ((headingOf(train, now) - ride.bearing + 540) % 360) - 180;
     ride.bearing += turn * 0.03;
   }
-  map.gl.jumpTo({ center: positionOf(train, now).at, bearing: ride.bearing, padding: { top: innerHeight * 0.2, bottom: 0, left: 0, right: 0 } });
+  map.gl.jumpTo({ center: rideAt(train, now), bearing: ride.bearing + (deep && map.gl.getPitch() > 1 ? RIDE_ANGLE : 0), padding: { top: innerHeight * 0.2, bottom: 0, left: 0, right: 0 } });
   if (now - ride.checked > 2500) {
     ride.checked = now;
     checkView();
@@ -1594,7 +1605,7 @@ if (start.type !== 'home') open(start, false);
 (function loop() {
   if (!document.hidden) draw();
   const zoom = map.gl.getZoom();
-  window.setTimeout(loop, ride ? (deep ? 150 : 66) : zoom >= 12 ? 100 : zoom >= 10 ? 250 : 1000);
+  window.setTimeout(loop, ride ? 66 : zoom >= 12 ? 100 : zoom >= 10 ? 250 : 1000);
 })();
 setInterval(() => {
   // A train that has reached its stop moves on to its next stretch without waiting for new data.

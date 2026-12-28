@@ -31,7 +31,7 @@ const HUBS = { 'Berlin Hbf': [13.3695, 52.5256], 'Hamburg Hbf': [10.0069, 53.552
 function hills() {
   const n = 512, raw = Buffer.alloc(n * (n * 3 + 1));
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-    const m = 32768 + 700 + 180 * Math.sin((x / n) * Math.PI * 4) * Math.cos((y / n) * Math.PI * 4), at = y * (n * 3 + 1) + 1 + x * 3;
+    const m = 32768 + 700 + 14 * Math.sin((x / n) * Math.PI * 4) * Math.cos((y / n) * Math.PI * 4), at = y * (n * 3 + 1) + 1 + x * 3;
     raw[at] = m >> 8; raw[at + 1] = m & 255; raw[at + 2] = (m % 1) * 256;
   }
   const chunk = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8); out.writeUInt32BE(data.length); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4); return out; };
@@ -301,7 +301,11 @@ try {
     if (size.width < 500) { // A big window is too slow to ride through without a graphics card.
       await page.getByRole('button', { name: 'Ride along' }).click();
       await page.waitForTimeout(4500);
+      // Hold the clock still, so a slow test machine can catch up with the moving train.
+      await page.evaluate(() => { window.realNow = Date.now; const still = Date.now(); Date.now = () => still; });
+      await page.waitForTimeout(3000);
       await shot(`${label}-3d-ride`);
+      await page.evaluate(() => { Date.now = window.realNow; });
       await page.getByRole('button', { name: 'Leave ride' }).click();
       await page.waitForTimeout(1200);
     }
