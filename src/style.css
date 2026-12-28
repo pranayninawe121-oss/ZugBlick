@@ -103,14 +103,29 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 #tabs [aria-current='true'] { color: var(--ink); }
 #tabs [aria-current='true']::before { content: ''; position: absolute; top: -1px; width: 34px; height: 3px; border-radius: 0 0 3px 3px; background: var(--accent); }
 
-#tools { position: fixed; z-index: 2; right: 14px; bottom: calc(var(--sheet, 44dvh) + var(--bar) + 34px); display: grid; transition: transform .35s, opacity .2s; }
-#tools button + button { box-shadow: 0 -1px 0 var(--hair); border-radius: 0 0 14px 14px; }
+#tools { position: fixed; z-index: 2; right: 14px; bottom: calc(var(--sheet, 44dvh) + var(--bar) + 14px); display: grid; transition: transform .35s, opacity .2s; }
+#tools button + button { box-shadow: 0 -1px 0 var(--hair); border-radius: 0; }
+#tools button:last-child { border-radius: 0 0 14px 14px; }
 body:has(#sheet[data-size='tall']) #tools { opacity: 0; pointer-events: none; }
 @media (hover: hover) {
   #menu button:hover, #tools button:hover, .head button:hover { background: var(--field); }
   .row:hover b, .stops button:hover .place { color: var(--accent); }
 }
 .riding #top { transform: translateY(-120%); opacity: 0; }
+#maps { position: fixed; z-index: 5; right: 14px; bottom: calc(var(--sheet, 44dvh) + var(--bar) + 14px); margin-right: 54px; padding: 12px; border-radius: 18px; background: var(--panel); box-shadow: var(--lift); max-width: calc(100vw - 82px); }
+#maps h2 { margin: 0 2px 10px; font-size: .98rem; font-weight: 660; }
+#maps > div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 8px; }
+#maps button { display: grid; gap: 6px; justify-items: center; padding: 0; width: 80px; font-size: .84rem; font-weight: 560; }
+.thumb { width: 80px; height: 56px; border-radius: 11px; box-shadow: 0 0 0 1px var(--hair) inset; background-size: cover; }
+[aria-checked='true'] .thumb { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+#maps [aria-checked='true'] { color: var(--accent); }
+.thumb.simple { background: linear-gradient(112deg, transparent 47%, var(--accent) 47% 52%, transparent 52%), linear-gradient(160deg, #d2dae8 32%, #f3f4f7 32.500%); }
+:root[data-theme='dark'] .thumb.simple { background: linear-gradient(112deg, transparent 47%, var(--accent) 47% 52%, transparent 52%), linear-gradient(160deg, #0b0f19 32%, #28324a 32.500%); }
+.thumb.satellite { background: linear-gradient(112deg, transparent 46%, #1f4257 46% 56%, transparent 56%), conic-gradient(from 20deg at 30% 40%, #2f4a27, #6d7a43, #3d5a30, #857a52, #2f4a27); }
+.thumb.railway { background: linear-gradient(112deg, transparent 44%, #d9480f 44% 49%, transparent 49%), linear-gradient(48deg, transparent 58%, #e6a700 58% 62%, transparent 62%), linear-gradient(8deg, transparent 30%, #7a8296 30% 33%, transparent 33%), #f3f4f7; }
+.thumb.terrain { background: linear-gradient(135deg, #8793ab 25%, transparent 25.500%) 0 0 / 40px 56px, linear-gradient(225deg, #c5ccda 40%, transparent 40.500%) 0 0 / 40px 56px, #eef0f4; }
+.thumb.streets { background: linear-gradient(112deg, transparent 45%, #fff 45% 53%, transparent 53%), linear-gradient(20deg, transparent 40%, #ffd76e 40% 48%, transparent 48%), linear-gradient(160deg, #a8d3f0 26%, transparent 26.500%), linear-gradient(200deg, #c9e6b4 40%, #f1ede4 40.500%); }
+.riding #maps { display: none; }
 .riding #tools { transform: translateX(160%); opacity: 0; }
 .riding #tabs { transform: translateY(100%); visibility: hidden; }
 
@@ -294,10 +309,18 @@ select { font: inherit; font-size: 1rem; font-weight: 560; color: var(--ink); ba
 
 #toast { position: fixed; z-index: 5; left: 50%; translate: -50% 0; bottom: calc(var(--bar) + 14px); background: var(--ink); color: var(--panel); font-weight: 560; padding: 12px 18px; border-radius: 12px; max-width: calc(100vw - 32px); width: max-content; }
 .maplibregl-ctrl-attrib { font: 11px 'Archivo Variable', sans-serif; color: #10141f; }
-.maplibregl-ctrl-bottom-right { bottom: calc(var(--sheet, 0px) + var(--bar)); }
+/* Credits run along the left on phones, clear of the map buttons. */
+.maplibregl-ctrl-bottom-right { bottom: calc(var(--sheet, 0px) + var(--bar)); right: auto; left: 0; max-width: calc(100vw - 78px); }
+.maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib { float: left; line-height: 1.35; }
 .riding .maplibregl-ctrl-bottom-right { bottom: var(--sheet, 0px); }
-:root[data-theme='dark'] .maplibregl-ctrl-attrib { background: #121725cc; color: var(--ink); }
-:root[data-theme='dark'] .maplibregl-ctrl-attrib a { color: var(--ink); }
+.maplibregl-ctrl.maplibregl-ctrl-attrib { background: color-mix(in srgb, var(--panel) 88%, transparent); color: var(--ink); }
+.maplibregl-ctrl-attrib a { color: var(--ink); }
+
+/* Fading into a dark photo looks muddy, so the header becomes a solid card there. */
+@media (max-width: 799px) {
+  [data-map='satellite'] #top, [data-map='streets'] #top { background: var(--panel); padding-bottom: 14px; border-radius: 0 0 24px 24px; box-shadow: var(--lift); }
+  [data-map='satellite'] #query, [data-map='streets'] #query { background-color: var(--field); box-shadow: none; }
+}
 
 /* Wide screens: everything sits on one card that floats over the map. */
 @media (min-width: 800px) {
@@ -316,9 +339,10 @@ select { font: inherit; font-size: 1rem; font-weight: 560; color: var(--ink); ba
   .head { touch-action: auto; padding-top: 24px; }
   .head::before, .head [aria-expanded] { display: none; }
   #tools { top: 16px; right: 16px; bottom: auto; }
+  #maps { top: 16px; right: 16px; bottom: auto; }
   body:has(#sheet[data-size='tall']) #tools { opacity: 1; pointer-events: auto; }
   #toast { top: 20px; bottom: auto; left: calc(50% + 218px); }
-  .maplibregl-ctrl-bottom-right, .riding .maplibregl-ctrl-bottom-right { bottom: 0; }
+  .maplibregl-ctrl-bottom-right, .riding .maplibregl-ctrl-bottom-right { bottom: 0; right: 0; left: auto; max-width: calc(100vw - 460px); }
 }
 @media (max-width: 370px) { .filters button { padding: 0 10px 0 9px; gap: 6px; } .kit { padding-inline: 4px; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

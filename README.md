@@ -12,6 +12,7 @@ Zugblick is independent and has no connection to Deutsche Bahn. The idea comes f
 - **What's that train?** Uses your location to say which train is about to pass.
 - **Past punctuality.** See how often a long-distance train was late at a stop.
 - **Logbook and guesses.** Collect trips, and guess delays against friends. Kept on your device only.
+- **Map types:** simple, satellite, railway lines, terrain and streets.
 - **Day and night** follow the sun, or fix one with the button at the top.
 - **Drag the train** on the route slider to see where it will be later.
 - **Tap a delay group** to hide or show those trains.
@@ -46,6 +47,17 @@ Trains come from [Transitous](https://transitous.org/api/), which volunteers run
 - Ask them first if you expect many users.
 
 They can stop serving any app at any time. The app loads trains once a minute, only while the page is visible, and never requests buses.
+
+## Map types
+
+| Type | Source | Terms |
+| --- | --- | --- |
+| Simple, Streets | [OpenFreeMap](https://openfreemap.org/) | Free, with credit |
+| Satellite | [Sentinel-2 cloudless 2024](https://s2maps.eu) by EOX | CC BY-NC-SA 4.0, non-commercial |
+| Railway | [OpenRailwayMap](https://www.openrailwaymap.org/) | CC-BY-SA 2.0, small free public sites only |
+| Terrain | [Mapterhorn](https://mapterhorn.com/) | Free, with credit |
+
+The credits appear on the map by themselves. Keep them. Satellite photos show about 10 metres per pixel, so they blur close up.
 
 ## Past punctuality
 

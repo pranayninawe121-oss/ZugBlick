@@ -10,6 +10,32 @@ setWorkerUrl(workerUrl);
 setWorkerCount(2);
 
 export type Theme = 'light' | 'dark';
+export const MAPS = ['simple', 'satellite', 'railway', 'terrain', 'streets'] as const;
+export type MapKind = (typeof MAPS)[number];
+
+/** Photos need light labels, the street map dark ones, whatever the rest of the app is doing. */
+const toneOf = (theme: Theme, kind: MapKind): Theme => (kind === 'satellite' ? 'dark' : kind === 'streets' ? 'light' : theme);
+
+const ext = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
+type Sources = StyleSpecification['sources'];
+/** Extra layers over the base map. All three are free for non-commercial sites that show these credits. */
+const EXTRA: Record<'satellite' | 'railway' | 'terrain', Sources[string]> = {
+  satellite: {
+    type: 'raster', tileSize: 256, maxzoom: 14,
+    tiles: ['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg'],
+    attribution: `${ext('https://s2maps.eu', 'Sentinel-2 cloudless - https://s2maps.eu')} by ${ext('https://eox.at', 'EOX IT Services GmbH')} (Contains modified Copernicus Sentinel data 2024)`,
+  },
+  railway: {
+    type: 'raster', tileSize: 256, minzoom: 2, maxzoom: 19,
+    tiles: ['https://tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png'],
+    attribution: `Data ${ext('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors')}, Style: ${ext('https://creativecommons.org/licenses/by-sa/2.0/', 'CC-BY-SA 2.0')} ${ext('https://www.openrailwaymap.org/', 'OpenRailwayMap')}`,
+  },
+  terrain: {
+    type: 'raster-dem', tileSize: 512, maxzoom: 12, encoding: 'terrarium',
+    tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'],
+    attribution: ext('https://mapterhorn.com/attribution', '© Mapterhorn'),
+  },
+};
 
 // Paper-pale by day, a night journey after dark. Only the trains and the picked route carry colour.
 const COLORS = {
@@ -107,14 +133,51 @@ function restyle(style: StyleSpecification, theme: Theme): StyleSpecification {
   return { ...style, layers, sky: skyOf(theme) };
 }
 
-async function loadStyle(theme: Theme): Promise<StyleSpecification> {
+/** Adds photos, railway lines or hills to the base map, under its labels. */
+function dress(style: StyleSpecification, kind: MapKind, theme: Theme): StyleSpecification {
+  if (kind === 'simple' || kind === 'streets') return style;
+  const layers = [...style.layers];
+  const insert = (index: number, layer: StyleSpecification['layers'][number]) => layers.splice(index < 0 ? layers.length : index, 0, layer);
+  if (kind === 'satellite') {
+    // Keep only what the photo cannot show: names, borders and the tracks.
+    const kept = layers.filter((l) => l.type === 'background' || l.type === 'symbol' || l.id === 'tracks' || l.id === 'edge' || /^boundary/.test(l.id));
+    layers.splice(0, layers.length, ...kept.map((l) => (l.id === 'tracks' ? { ...l, paint: { ...l.paint, 'line-color': '#ffffff', 'line-opacity': 0.75 } } as typeof l : l)));
+    insert(1, { id: 'photo', type: 'raster', source: 'extra' });
+  } else if (kind === 'railway') {
+    const plain = layers.findIndex((l) => l.id === 'tracks');
+    if (plain >= 0) layers.splice(plain, 1);
+    insert(layers.findIndex((l) => l.type === 'symbol'), { id: 'lines', type: 'raster', source: 'extra' });
+  } else {
+    insert(layers.findIndex((l) => l.type === 'line'), {
+      id: 'hills', type: 'hillshade', source: 'extra',
+      paint: theme === 'dark'
+        ? { 'hillshade-shadow-color': '#03060d', 'hillshade-highlight-color': '#4a5a80', 'hillshade-accent-color': '#0b0f19', 'hillshade-exaggeration': 0.7 }
+        : { 'hillshade-shadow-color': '#4d5a75', 'hillshade-highlight-color': '#ffffff', 'hillshade-accent-color': '#8d9ab3', 'hillshade-exaggeration': 0.55 },
+    });
+  }
+  return { ...style, sources: { ...style.sources, extra: EXTRA[kind] }, layers };
+}
+
+async function loadStyle(theme: Theme, kind: MapKind): Promise<StyleSpecification> {
+  return dress(await loadBase(theme, kind), kind, theme);
+}
+
+/** The full street map keeps its own colours. It only needs German names. */
+function streets(style: StyleSpecification): StyleSpecification {
+  for (const layer of style.layers)
+    if (layer.type === 'symbol' && layer['source-layer'] === 'place' && layer.layout) layer.layout['text-field'] = ['coalesce', ['get', 'name:de'], ['get', 'name']];
+  return { ...style, sky: skyOf('light') };
+}
+
+async function loadBase(theme: Theme, kind: MapKind): Promise<StyleSpecification> {
   try {
-    const name = theme === 'dark' ? 'dark' : 'positron';
+    const name = kind === 'streets' ? 'liberty' : theme === 'dark' ? 'dark' : 'positron';
     const response = await fetch(`https://tiles.openfreemap.org/styles/${name}`, {
       signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) throw new Error(String(response.status));
-    return restyle((await response.json()) as StyleSpecification, theme);
+    const style = (await response.json()) as StyleSpecification;
+    return kind === 'streets' ? streets(style) : restyle(style, theme);
   } catch {
     return fallbackStyle(theme);
   }
@@ -160,12 +223,14 @@ export class TrainMap {
   readonly gl: MapLibre;
   private theme: Theme;
   private ready = false;
+  private turn = 0;
   private route: LngLat[] = [];
   private stops: Place[] = [];
   private me: LngLat | null = null;
 
-  static async create(theme: Theme, view: { center: LngLat; zoom: number }): Promise<TrainMap> {
-    return new TrainMap(theme, await loadStyle(theme), view);
+  static async create(theme: Theme, kind: MapKind, view: { center: LngLat; zoom: number }): Promise<TrainMap> {
+    const tone = toneOf(theme, kind);
+    return new TrainMap(tone, await loadStyle(tone, kind), view);
   }
 
   private constructor(theme: Theme, style: StyleSpecification, view: { center: LngLat; zoom: number }) {
@@ -189,9 +254,13 @@ export class TrainMap {
     this.gl.on('style.load', () => this.addLayers());
   }
 
-  async setTheme(theme: Theme) {
-    const style = await loadStyle(theme);
-    this.theme = theme;
+  /** Changes the background. A slow answer to an earlier choice never replaces a later one. */
+  async setLook(theme: Theme, kind: MapKind) {
+    const turn = ++this.turn;
+    const tone = toneOf(theme, kind);
+    const style = await loadStyle(tone, kind);
+    if (turn !== this.turn) return;
+    this.theme = tone;
     this.ready = false;
     this.gl.setStyle(style, { diff: false });
   }

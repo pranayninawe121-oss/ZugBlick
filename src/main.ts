@@ -4,7 +4,7 @@ import './style.css';
 import { ApiError, fetchBoard, fetchSegments, fetchStations, fetchTrip, type Match } from './api.ts';
 import { flaps } from './flaps.ts';
 import outline from './germany.json';
-import { TrainMap, type Theme } from './map.ts';
+import { MAPS, TrainMap, type MapKind, type Theme } from './map.ts';
 import {
   connection, describeView, findStop, isDay, passing, points, record, remember, totals, tripKm, TIGHT,
   type Guess, type LogEntry, type Seen, type Verdict,
@@ -108,6 +108,8 @@ let mode = ((m) => (m === 'light' || m === 'dark' ? m : 'auto'))(store('theme'))
 const themeNow = (): Theme => (mode !== 'auto' ? mode : isDay(me ?? [10.4, 51.2], Date.now()) ? 'light' : 'dark');
 let theme: Theme = themeNow();
 document.documentElement.dataset.theme = theme;
+let mapKind: MapKind = MAPS.find((k) => k === store('map')) ?? 'simple';
+document.documentElement.dataset.map = mapKind;
 
 const visible = () => {
   const chosen = selectedTrain();
@@ -1127,7 +1129,7 @@ function aboutView(): Child[] {
       el('h2', {}, 'Data'),
       el('p', {}, 'Timetables and live times come from ', link('https://transitous.org/', 'Transitous'), ', a volunteer service. See its ',
         link('https://transitous.org/sources/', 'data sources and licences'), '. The map is by ', link('https://openfreemap.org/', 'OpenFreeMap'), ' with ',
-        link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors'), '. The country outline is from Natural Earth. ', link('./licences.txt', 'Software licences'), '.'),
+        link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors'), '. Other map types use ', link('https://s2maps.eu', 'Sentinel-2 cloudless'), ' by EOX, ', link('https://www.openrailwaymap.org/', 'OpenRailwayMap'), ' and ', link('https://mapterhorn.com/', 'Mapterhorn'), '. The country outline is from Natural Earth. ', link('./licences.txt', 'Software licences'), '.'),
       el('p', {}, 'Past punctuality covers long-distance trains. It comes from the ', link('https://huggingface.co/datasets/piebro/deutsche-bahn-data', 'Deutsche Bahn Data archive'), ', built from DB’s open timetable data (', link('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0'), ', Deutsche Bahn), and is summarised here. A train without a reported delay counts as on time.'),
       el('p', {}, 'If you find this useful, consider ', link('https://transitous.org/', 'supporting Transitous'), '.'),
       REPO && el('p', {}, 'See the ', link(REPO, 'source code'), ' or ', link(`${REPO}/issues`, 'report a problem or get in touch'), '.'),
@@ -1233,11 +1235,12 @@ $('search').addEventListener('submit', (event) => {
   $('results').querySelector<HTMLButtonElement>('button')?.click();
 });
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') { $('results').hidden = true; stopRide(); }
+  if (event.key === 'Escape') { closeMaps(); $('results').hidden = true; stopRide(); }
   if (event.key === '/' && document.activeElement !== $('query')) { event.preventDefault(); $('query').focus(); }
 });
 document.addEventListener('pointerdown', (event) => {
   if (!$('top').contains(event.target as Node)) $('results').hidden = true;
+  if (!$('maps').contains(event.target as Node) && !$('tools').contains(event.target as Node)) closeMaps();
 });
 
 // ---------------------------------------------------------------- controls
@@ -1280,6 +1283,31 @@ function tool(label: string, path: string, action: () => void) {
   return button;
 }
 
+const MAP_NAMES: Record<MapKind, string> = { simple: 'Simple', satellite: 'Satellite', railway: 'Railway', terrain: 'Terrain', streets: 'Streets' };
+
+function closeMaps() {
+  if ($('maps').hidden) return;
+  $('maps').hidden = true;
+  $('tools').querySelector('[aria-haspopup]')?.setAttribute('aria-expanded', 'false');
+}
+
+/** The map type menu. Each choice shows a small picture of itself. */
+function toggleMaps() {
+  if (!$('maps').hidden) return closeMaps();
+  $('maps').replaceChildren(el('h2', {}, 'Map type'), el('div', { role: 'radiogroup', 'aria-label': 'Map type' }, ...MAPS.map((kind) =>
+    el('button', { role: 'radio', 'aria-checked': kind === mapKind, onclick: () => {
+      mapKind = kind;
+      store('map', kind);
+      document.documentElement.dataset.map = kind;
+      closeMaps();
+      void map.setLook(theme, kind);
+      if (kind === 'terrain' && map.gl.getZoom() < 7) toast('Zoom in on the hills to see them best.');
+    } }, el('i', { class: `thumb ${kind}`, 'aria-hidden': 'true' }), MAP_NAMES[kind]))));
+  $('maps').hidden = false;
+  $('tools').querySelector('[aria-haspopup]')?.setAttribute('aria-expanded', 'true');
+  $('maps').querySelector<HTMLElement>('[aria-checked=true]')?.focus();
+}
+
 function locate() {
   if (!navigator.geolocation) return toast('This browser cannot share your location.');
   navigator.geolocation.getCurrentPosition(
@@ -1295,6 +1323,7 @@ function locate() {
 }
 
 $('tools').append(
+  tool('Map type', 'M12 3.500l9 5-9 5-9-5zM3.500 12.500l8.500 4.700 8.500-4.700M3.500 16.500l8.500 4.700 8.500-4.700', toggleMaps),
   tool('Trains near me', 'M12 2v4M12 18v4M2 12h4M18 12h4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z', locate),
   tool('Show all of Germany', 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', () => { follow = false; if (view.type === 'train') render(); flyTo([10.4, 51.2], innerWidth < 800 ? 4.7 : 5.6); }),
 );
@@ -1317,7 +1346,7 @@ function applyTheme() {
   theme = wanted;
   document.documentElement.dataset.theme = theme;
   tintBrowser();
-  void map.setTheme(theme);
+  void map.setLook(theme, mapKind);
 }
 
 /** Matches the phone's status bar to the panels. */
@@ -1325,6 +1354,8 @@ function tintBrowser() {
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--panel').trim());
 }
 
+$('tools').firstElementChild!.setAttribute('aria-haspopup', 'dialog');
+$('tools').firstElementChild!.setAttribute('aria-expanded', 'false');
 applyTheme();
 $('brand').append(logo(APP_NAME));
 $('brand').addEventListener('click', (event) => { event.preventDefault(); open({ type: 'home' }); });
@@ -1337,7 +1368,7 @@ new ResizeObserver(() => document.documentElement.style.setProperty('--sheet', `
 tintBrowser();
 
 // On wide screens the panel covers the left, so the map starts further west to keep Germany in view.
-map = await TrainMap.create(theme, { center: innerWidth < 800 ? [10.4, 49.6] : [7.4, 51.2], zoom: innerWidth < 800 ? 4.7 : 5.6 });
+map = await TrainMap.create(theme, mapKind, { center: innerWidth < 800 ? [10.4, 49.6] : [7.4, 51.2], zoom: innerWidth < 800 ? 4.7 : 5.6 });
 render();
 
 map.gl.on('style.load', () => { drawStations(); draw(); });

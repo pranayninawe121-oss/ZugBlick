@@ -26,6 +26,9 @@ function curve(a, b, precision) {
 const DELAYS = [0, 2, 26, 8, 0, 1, 47, 3, 12, 0, 0, 5];
 let down = false;
 const seen = [];
+const asked = [];
+// A grey tile stands in for photos and railway lines.
+const TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkmL6zHgAEVgHvZ5KQ3QAAAABJRU5ErkJggg==', 'base64');
 
 function segments(q) {
   const precision = +q.get('precision'), out = [];
@@ -95,7 +98,11 @@ async function start(size, hash = '') {
   await page.route(/^https:/, (route) => {
     const url = new URL(route.request().url()), q = url.searchParams;
     if (STYLE && url.pathname.startsWith('/styles/')) return route.fulfill({ json: STYLE, headers: { 'access-control-allow-origin': '*' } });
-    if (url.host !== 'api.transitous.org') return route.abort();
+    if (url.host !== 'api.transitous.org') {
+      asked.push(url.href);
+      if (/eox|openrailwaymap/.test(url.host)) return route.fulfill({ body: TILE, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' } });
+      return route.abort();
+    }
     seen.push(url.pathname + url.search);
     if (down) return route.fulfill({ status: 503, body: 'down' });
     const json = url.pathname.endsWith('/map/trips') ? segments(q) : url.pathname.endsWith('/trip') ? (q.get('tripId') === 'b' ? second() : trip()) : url.pathname.endsWith('/stoptimes') ? boardRows(q)
@@ -228,6 +235,18 @@ try {
     await text(/^In Germany now/);
     await page.waitForTimeout(1500);
 
+    // Every map type loads its own layer and keeps the trains.
+    for (const [name, host] of [['Satellite', 'tiles.maps.eox.at'], ['Railway', 'tiles.openrailwaymap.org'], ['Terrain', 'tiles.mapterhorn.com'], ['Streets', '/styles/liberty'], ['Simple', '']]) {
+      const before = asked.length;
+      await page.getByRole('button', { name: 'Map type' }).click();
+      if (name === 'Satellite') await shot(`${label}-maps`);
+      await page.getByRole('radio', { name }).click();
+      await page.waitForTimeout(900);
+      if (host) assert.ok(asked.slice(before).some((u) => u.includes(host)), `${name} asks for its tiles`);
+      await shot(`${label}-map-${name.toLowerCase()}`);
+      assert.ok(await page.locator('#maps').isHidden());
+    }
+
     await text('Saved');
     assert.ok(await page.locator('#sheet .row', { hasText: 'ICE 641' }).count() >= 2, 'the saved train is listed');
     const late = page.locator('.legend button', { hasText: '20 min or more' });
@@ -273,6 +292,11 @@ try {
     const real = await start(size, '#style');
     await real.page.locator('#sheet').getByText(/^In Germany now/).waitFor();
     await real.page.waitForTimeout(1500);
+    for (const name of ['Satellite', 'Railway', 'Terrain', 'Streets']) {
+      await real.page.getByRole('button', { name: 'Map type' }).click();
+      await real.page.getByRole('radio', { name }).click();
+      await real.page.waitForTimeout(700);
+    }
     assert.deepEqual(real.errors, []);
     await real.page.context().close();
   }
