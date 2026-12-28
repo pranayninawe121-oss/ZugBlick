@@ -24,7 +24,7 @@ export default defineConfig({
       transformIndexHtml: (html) => html.replaceAll('%APP_NAME%', APP_NAME),
       generateBundle(_options, bundle) {
         // Everything the app needs to open without a signal. The version changes with the files.
-        const files = ['./', './icon.svg', './icon-192.png', './site.webmanifest', ...Object.keys(bundle).filter((f) => /\.(js|css)$|archivo-latin(-ext)?-.*woff2$/.test(f)).map((f) => `./${f}`)];
+        const files = ['./', './icon.svg', './icon-192.png', './site.webmanifest', ...Object.keys(bundle).filter((f) => /\.(js|css)$|mona-sans-latin(-ext)?-.*woff2$/.test(f)).map((f) => `./${f}`)];
         const version = createHash('sha256').update(files.join()).digest('hex').slice(0, 10);
         const worker = readFileSync(new URL('./src/sw.js', import.meta.url), 'utf8').replace('__VERSION__', version).replace('__FILES__', JSON.stringify(files));
         this.emitFile({ type: 'asset', fileName: 'sw.js', source: worker });

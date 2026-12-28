@@ -1,5 +1,5 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
-import '@fontsource-variable/archivo/wdth.css';
+import '@fontsource-variable/mona-sans/wdth.css';
 import './style.css';
 import { ApiError, fetchBoard, fetchHub, fetchSegments, fetchStations, fetchTrip, type Match } from './api.ts';
 import { HUBS, once, pickHub, platformChange, report, troubleCount, type HubReport, type Level } from './disruptions.ts';
