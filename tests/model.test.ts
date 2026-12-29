@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  bodyOf, buildTrains, decodePolyline, delayMinutes, headingOf, inside, speedOf, km, mergeBoard, positionOf, progress, requestFor,
+  bodyOf, frontOf, buildTrains, decodePolyline, delayMinutes, headingOf, inside, speedOf, km, mergeBoard, positionOf, progress, requestFor,
   stationName, statusOf, stopDelay, trainName, tripPosition, type Place, type Segment, type StopTime,
 } from '../src/model.ts';
 import outline from '../src/germany.json' with { type: 'json' };
@@ -143,6 +143,26 @@ test('asks for no more than the view needs', () => {
   assert.equal(requestFor(view, 5).zoom, 6);
   assert.equal(requestFor(view, 7.5).zoom, 7);
   assert.equal(requestFor(view, 16).zoom, 8);
+});
+
+test('loads enough around a close view that a fast train stays inside until the next update', () => {
+  const { box } = requestFor({ west: 13.369, south: 52.524, east: 13.371, north: 52.526 }, 17);
+  const reach = (300 / 3600) * 100; // 100 seconds at 300 km/h, in km.
+  assert.ok(km([13.371, 52.525], [box.east, 52.525]) > reach);
+  assert.ok(km([13.37, 52.526], [13.37, box.north]) > reach);
+});
+
+test('moves the front from the first second after leaving a station', () => {
+  const [train] = buildTrains([segment()], 4, at('18:31:00'));
+  const total = train.dist.at(-1)!;
+  assert.ok(Math.abs(frontOf(train, train.dep - 60_000, 0.35) - 0.14) < 1e-9);
+  let last = frontOf(train, train.dep, 0.35);
+  for (let t = train.dep + 1000; t <= train.arr; t += 1000) {
+    const front = frontOf(train, t, 0.35);
+    assert.ok(front > last && front <= total + 1e-9);
+    last = front;
+  }
+  assert.ok(Math.abs(last - total) < 1e-9);
 });
 
 test('knows what is in Germany', () => {

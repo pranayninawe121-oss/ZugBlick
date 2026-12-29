@@ -213,14 +213,24 @@ export function headingOf(train: Train, now: number): number {
 }
 
 /**
+ * How far the front has come along this hop, in km. A train starts partly drawn, so its front begins ahead
+ * of the station. The head start shrinks as it drives, so the front moves from the first second.
+ */
+export function frontOf({ dist, dep, arr }: Pick<Train, 'dist' | 'dep' | 'arr'>, now: number, length: number): number {
+  const total = dist[dist.length - 1];
+  const gone = Math.min(1, Math.max(0, (now - dep) / Math.max(1, arr - dep))) * total;
+  const start = Math.min(total, length * 0.4);
+  return start > 0 ? gone + start * Math.max(0, 1 - gone / Math.min(total, start * 3)) : gone;
+}
+
+/**
  * The stretch of track the train covers, tail first, so it can be drawn as a train that
  * bends with the line. `length` is in km. A train leaving a station slides out of it.
  */
 export function bodyOf(train: Train, now: number, length: number): LngLat[] {
   const { path, dist } = train;
   const total = dist[dist.length - 1];
-  const share = Math.min(1, Math.max(0, (now - train.dep) / Math.max(1, train.arr - train.dep)));
-  const head = Math.max(share * total, Math.min(total, length * 0.4));
+  const head = frontOf(train, now, length);
   const tail = Math.max(0, head - length);
   const at = (d: number) => along(path, dist, total ? d / total : 0).at;
   const middle = path.filter((_, i) => dist[i] > tail && dist[i] < head);
@@ -434,8 +444,9 @@ export const GERMANY: Box = { west: 5.8, south: 47.2, east: 15.1, north: 55.1 };
  */
 export function requestFor(view: Box, mapZoom: number): { box: Box; zoom: number; precision: number } {
   if (mapZoom < 7) return { box: GERMANY, zoom: 6, precision: 3 };
-  const padX = (view.east - view.west) * 0.25;
-  const padY = (view.north - view.south) * 0.25;
+  // At least about 9 km each way. Close up, a train would otherwise leave the loaded area within seconds.
+  const padX = Math.max((view.east - view.west) * 0.25, 0.13);
+  const padY = Math.max((view.north - view.south) * 0.25, 0.08);
   return {
     box: {
       west: view.west - padX,

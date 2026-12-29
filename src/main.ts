@@ -111,6 +111,8 @@ let lastDelay: { id: string; delay: number } | null = null;
 let loaded: { box: Box; zoom: number } | null = null;
 let updated = 0;
 let mapRequest: AbortController | null = null;
+/** What the running request asks for. */
+let asking: { box: Box; zoom: number } | null = null;
 let detailRequest: AbortController | null = null;
 let failures = 0;
 let mapTimer = 0;
@@ -335,6 +337,7 @@ async function loadTrains() {
   const wanted = requestFor(viewBox(), map.gl.getZoom());
   mapRequest?.abort();
   const request = (mapRequest = new AbortController());
+  asking = wanted;
   try {
     const now = Date.now();
     const list = await fetchSegments(wanted.box, wanted.zoom, wanted.precision, now, request.signal);
@@ -358,6 +361,7 @@ async function loadTrains() {
     drawStale();
     if (view.type === 'home') render();
   }
+  asking = null;
   // Wait longer after each failure so a struggling service is not hammered.
   mapTimer = window.setTimeout(loadTrains, Math.min(REFRESH * 2 ** Math.min(failures, 3), 600_000));
 }
@@ -456,7 +460,9 @@ const drawHubs = () => map.setHubs(view.type !== 'trouble' ? [] : reports.map((r
 function checkView() {
     const wanted = requestFor(viewBox(), map.gl.getZoom());
     const box = map.gl.getZoom() < 7 ? wanted.box : viewBox();
-    if (!loaded || loaded.zoom !== wanted.zoom || !contains(loaded.box, box)) void loadTrains();
+    // A running request that covers this view is left to finish. Starting over each time would never bring an answer.
+    const covers = (has: typeof loaded) => !!has && has.zoom === wanted.zoom && contains(has.box, box);
+    if (!covers(loaded) && !covers(asking)) void loadTrains();
 }
 
 let moveTimer = 0;
@@ -541,7 +547,7 @@ async function loadDetail(first = false) {
 function pickedAt(): LngLat | null {
   const now = Date.now();
   const train = selectedTrain();
-  if (train) return positionOf(train, now).at;
+  if (train) return map.frontAt(train, now);
   return trip ? tripPosition(trip.stops, trip.path, now) : null;
 }
 
@@ -1940,7 +1946,8 @@ function pace(): number {
 /** While riding, the camera's own loop draws the trains. */
 const busyRiding = () => !!ride?.frame;
 (function loop() {
-  if (!document.hidden && !busyRiding()) draw(false);
+  // One bad moment must not stop the trains for good.
+  try { if (!document.hidden && !busyRiding()) draw(false); } catch (error) { console.error(error); }
   const wait = pace();
   if (wait > 40) return void window.setTimeout(loop, wait);
   if (!busyRiding()) watchPace();

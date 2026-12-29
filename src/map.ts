@@ -1,7 +1,7 @@
 import { Map as MapLibre, setWorkerCount, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource, type StyleSpecification } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Feature, FeatureCollection } from 'geojson';
-import { along, bodyOf, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
+import { along, bodyOf, frontOf, positionOf, stationName, statusOf, type LngLat, type Place, type Train } from './model.ts';
 import { coaches, trackHeights } from './coaches.ts';
 import { SolidLayer, type SolidTrain } from './solid.ts';
 import { type Sight } from './extras.ts';
@@ -499,6 +499,19 @@ export class TrainMap {
     this.set('stations', points(places));
   }
 
+  /** How long a train is drawn right now, in km. */
+  private lengthOf(kind: Train['kind']): number {
+    const zoom = this.gl.getZoom();
+    // Seen at an angle, trains look shorter, so they are drawn longer from far away.
+    return trainLength(kind, zoom) * (this.deep ? Math.max(1, 1.9 - Math.max(0, zoom - 5) * 0.15) : 1);
+  }
+
+  /** Where the front of a train is drawn. */
+  frontAt(t: Train, now: number): LngLat {
+    const total = t.dist[t.dist.length - 1];
+    return along(t.path, t.dist, total ? frontOf(t, now, this.lengthOf(t.kind)) / total : 0).at;
+  }
+
   /** `alone` marks a train the map has not loaded, so it has no body to draw. */
   drawTrains(trains: Train[], now: number, pickedId: string | null, alone: LngLat | null, all = true) {
     // Solid trains move every frame. What the map draws itself, such as labels, takes longer, so it follows less often.
@@ -514,8 +527,7 @@ export class TrainMap {
     // As wide as the painted trains look on the flat map.
     const width = kmPerPixel(zoom) * Math.min(12, 5.2 + Math.max(0, zoom - 5) * 0.65);
     for (const t of trains) {
-      // Seen at an angle, trains look shorter, so they are drawn longer from far away.
-      const length = trainLength(t.kind, zoom) * (this.deep ? Math.max(1, 1.9 - Math.max(0, zoom - 5) * 0.15) : 1);
+      const length = this.lengthOf(t.kind);
       const line = bodyOf(t, now, length);
       const head = line[line.length - 1];
       const properties = { id: t.id, name: t.name, status: statusOf(t.delay), kind: t.kind, rim: rimOf(this.theme, t.kind, statusOf(t.delay)), late: (t.delay ?? 0) >= 6 ? ` +${t.delay}` : '', bearing: bearingOf(line[line.length - 2], head) ?? positionOf(t, now).bearing, delay: t.delay ?? -100, picked: t.id === pickedId, note: zoom >= 11 ? standing(t, now) : '' };
@@ -541,8 +553,7 @@ export class TrainMap {
   private rest(t: Train, now: number, length: number): number[] {
     const total = t.dist[t.dist.length - 1];
     if (!(total > 0)) return [0, 0];
-    const share = Math.min(1, Math.max(0, (now - t.dep) / Math.max(1, t.arr - t.dep)));
-    const front = Math.max(share * total, Math.min(total, length * 0.4));
+    const front = frontOf(t, now, length);
     const tail = Math.max(0, front - length);
     // Steps of 25 m, or longer ones in powers of two for the oversized trains seen from far away.
     const step = 0.025 * 2 ** Math.max(0, Math.ceil(Math.log2((front - tail) / 0.6)));
